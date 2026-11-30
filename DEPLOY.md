@@ -235,7 +235,11 @@ sudo -u astro-gadget podman compose up -d
 5. **Last backup** (Gadget collector internals) shows under an hour after the first `:07`.
 6. `sudo -u astro-gadget podman logs gadget-monitor-grafana` says `Admin folder restricted to
    admins (anonymous gets 403)`, and logged out, the dashboard list shows
-   only the gadget-monitor folder.
+   only the gadget-monitor folder. Check this from another machine, through
+   https://gadget.astro.washington.edu/, not just on `127.0.0.1:8080`: that
+   is the path a viewer's browser takes (the VM's Apache, then Grafana's
+   published port). A target will do, e.g. on arnor
+   `curl -s https://gadget.astro.washington.edu/api/search | grep -o '"title":"[^"]*"'`.
 7. Reboot the VM. Afterwards `sudo -u astro-gadget podman ps` shows all five
    containers again: lingering starts astro-gadget's systemd at boot, and its
    `podman-restart.service` starts them (see "Rootless podman").
