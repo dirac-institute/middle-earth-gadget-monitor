@@ -590,12 +590,20 @@ on the host (sent over stdin, like the agent; `nice 19`, `ionice` best-effort
 7). The walker lstats every file under the root with a pool of threads (16 by
 default; a large directory is split into chunks of 2000 names so it spreads
 over the pool) and sends back one JSON line per directory: its owner, mtime,
-and the files directly in it summed by owner. The container turns that into
-a new SQLite database and swaps it in:
+and the files directly in it summed by owner. The container stores those
+lines in `<name>.raw.sqlite` as they arrive, then builds a new database from
+them and swaps it in:
 
 - `/local/gadget-monitor/disk-tracker/<name>.sqlite`, the copy queries use;
 - `/service/shire/gadget-monitor/disk-tracker/<name>.sqlite`, a copy on
   shire (written to a temporary name, then renamed).
+
+`/local` is only 16 GB, so to keep peak use down the old local database is
+deleted when the walk ends, before the build (a few minutes; `query.py`
+reads shire's copy meanwhile), and shire's old copy is deleted before the
+new one is copied. Expect about 200 bytes per directory for the raw lines
+and 125 for the database (measured on 7.5 million directories: 1.5 GB raw,
+0.94 GB built in 36 s, 0.9 GB of memory).
 
 Ask it with `disk_tracker/query.py` in the container:
 
@@ -648,9 +656,11 @@ sizes right is to lstat every file on every scan; that is nearly all the
 work. What could make a daily scan cheaper than the first needs root (XFS
 bulkstat reads every inode in disk order without walking paths) or a
 watcher that runs all the time (fanotify, which #53 rules out because the
-scan can't be guaranteed to run continuously). Given a full walk, a fresh build is a few minutes more and keeps the
-depth-first numbering. The second and later scans are faster anyway when
-the host's inode cache is warm.
+scan can't be guaranteed to run continuously). Given a full walk, a fresh
+build is a few minutes more and keeps the depth-first numbering. Later scans
+are faster anyway, as long as shire's inode cache still holds the tree:
+`/astro/store/shire/ecbellm` (3.8 million files, 76,000 directories) took
+758 s the first time and 110 s ten minutes later.
 
 **Metrics**, per target (`target` label), pushed to VictoriaMetrics after
 each scan: `gadget_disk_tracker_scan_running`, `_scan_success`,

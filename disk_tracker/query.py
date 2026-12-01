@@ -8,7 +8,8 @@
 
 Every command takes --db FILE, --apparent and --limit N.
 PATH is absolute (under the scanned root) or relative to it. FILE defaults to
-the only database in /srv/work, so in the container this is enough:
+the only database in /srv/work (or /srv/shire while a scan is building a new
+one), so in the container this is enough:
 
   podman exec gadget-monitor-disk-tracker python3 /srv/disk_tracker/query.py du /astro/store/shire
 
@@ -31,10 +32,14 @@ def human(n):
 
 def open_db(path):
     if path is None:
-        found = glob.glob("/srv/work/*.sqlite")
-        found = [f for f in found if not f.endswith((".raw.sqlite", ".new.sqlite"))]
+        # The local copy, or shire's while a new one is being built.
+        for d in ("/srv/work", "/srv/shire"):
+            found = [f for f in glob.glob(f"{d}/*.sqlite")
+                     if not f.endswith((".raw.sqlite", ".new.sqlite"))]
+            if found:
+                break
         if len(found) != 1:
-            sys.exit(f"pick a database with --db: {found or 'none in /srv/work'}")
+            sys.exit(f"pick a database with --db: {found or 'none in /srv/work or /srv/shire'}")
         path = found[0]
     # immutable: nothing writes a finished database, and it may be on NFS.
     return sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)

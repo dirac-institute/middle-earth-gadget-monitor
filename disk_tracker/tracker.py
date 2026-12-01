@@ -129,37 +129,50 @@ def ssh_cmd(t):
 
 
 def walk(t, raw):
-    """Run the walker on the target; store its lines, keyed for sorting."""
-    raw.executescript("CREATE TABLE dirs (key TEXT NOT NULL, line TEXT NOT NULL);"
-                      "CREATE TABLE links (key TEXT NOT NULL, line TEXT NOT NULL);")
+    """Run the walker on the target and store what it sends."""
     src = WALKER.read_bytes()
     job = json.dumps({"root": t["root"], "threads": t.get("threads", 16)})
     proc = subprocess.Popen(ssh_cmd(t), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     proc.stdin.write(f"{len(src)}\n".encode() + src + job.encode() + b"\n")
     proc.stdin.close()
+    end = load(t["name"], proc.stdout, raw)
+    rc = proc.wait()
+    if rc != 0 or end is None:
+        raise ScanFailed(f"walker exited with {rc}" + ("" if end else ", without its end line"))
+    return end
+
+
+def load(name, lines, raw):
+    """Walker lines -> the raw database; returns the end line's contents.
+
+    The table is keyed by the sort key, so it is stored in the order build()
+    reads it: no separate sort, which would need as much space again."""
+    raw.executescript(
+        "CREATE TABLE dirs (key TEXT PRIMARY KEY, u, g, i, m, c, e, f TEXT) WITHOUT ROWID;"
+        "CREATE TABLE links (key TEXT NOT NULL, f TEXT NOT NULL);")
     end, n, files, rows, links, last_log = None, 0, 0, [], [], time.monotonic()
     raw.execute("BEGIN")
-    for line in proc.stdout:
+    for line in lines:
         rec = json.loads(line)
         if "end" in rec:
             end = rec["end"]
             continue
-        files += sum(f[2] for f in rec["f"])
-        row = (rec["p"].replace("/", SEP), line.decode())
-        (links if "h" in rec else rows).append(row)
+        key, f = rec["p"].replace("/", SEP), json.dumps(rec["f"], separators=(",", ":"))
+        if "h" in rec:
+            links.append((key, f))
+            continue
+        files += sum(x[2] for x in rec["f"])
+        rows.append((key, rec["u"], rec["g"], rec["i"], rec["m"], rec["c"], rec.get("e"), f))
         if len(rows) >= BATCH:
-            raw.executemany("INSERT INTO dirs VALUES (?, ?)", rows)
+            raw.executemany("INSERT OR REPLACE INTO dirs VALUES (?,?,?,?,?,?,?,?)", rows)
             n += len(rows)
             rows.clear()
             if time.monotonic() - last_log > 600:
-                log.info("%s: %d directories, %d files so far", t["name"], n, files)
+                log.info("%s: %d directories, %d files so far", name, n, files)
                 last_log = time.monotonic()
-    raw.executemany("INSERT INTO dirs VALUES (?, ?)", rows)
+    raw.executemany("INSERT OR REPLACE INTO dirs VALUES (?,?,?,?,?,?,?,?)", rows)
     raw.executemany("INSERT INTO links VALUES (?, ?)", links)
     raw.execute("COMMIT")
-    rc = proc.wait()
-    if rc != 0 or end is None:
-        raise ScanFailed(f"walker exited with {rc}" + ("" if end else ", without its end line"))
     return end
 
 
@@ -172,8 +185,8 @@ def build(t, raw, db, end):
     move past it, its last id and its subtree totals."""
     db.executescript(SCHEMA)
     links = {}
-    for key, line in raw.execute("SELECT key, line FROM links"):
-        links.setdefault(key, []).extend(json.loads(line)["f"])
+    for key, f in raw.execute("SELECT key, f FROM links"):
+        links.setdefault(key, []).extend(json.loads(f))
     owners = {}
     stack = []      # [id, key, rec, totals]; totals as the last five dirs columns
     next_id = 1
@@ -182,7 +195,7 @@ def build(t, raw, db, end):
     def close(node):
         nid, _, rec, tot = node
         dir_rows.append((nid, rec["parent"], next_id - 1, rec["name"], rec["u"], rec["g"],
-                         rec["i"], rec["m"], rec["c"], rec.get("e"), *tot))
+                         rec["i"], rec["m"], rec["c"], rec["e"], *tot))
         if stack:
             ptot = stack[-1][3]
             for i in range(5):
@@ -195,10 +208,10 @@ def build(t, raw, db, end):
         usage_rows.clear()
 
     db.execute("BEGIN")
-    for key, line in raw.execute("SELECT key, line FROM dirs ORDER BY key"):
+    for key, u, g, i, m, c, e, f in raw.execute("SELECT * FROM dirs ORDER BY key"):
         while stack and not (stack[-1][1] == "" or key.startswith(stack[-1][1] + SEP)):
             close(stack.pop())
-        rec = json.loads(line)
+        rec = {"u": u, "g": g, "i": i, "m": m, "c": c, "e": e, "f": json.loads(f)}
         if stack:
             # Normally the parent; if a directory's line went missing, its
             # subdirectories hang off the nearest ancestor that has one.
@@ -213,7 +226,7 @@ def build(t, raw, db, end):
             m[0] += files
             m[1] += nbytes
             m[2] += apparent
-        tot = [0, 0, 0, 1, 1 if "e" in rec else 0]
+        tot = [0, 0, 0, 1, 1 if e else 0]
         for (uid, gid), (files, nbytes, apparent) in merged.items():
             usage_rows.append((next_id, uid, gid, files, nbytes, apparent))
             o = owners.setdefault((uid, gid), [0, 0, 0])
@@ -256,6 +269,9 @@ def scan(t):
         walked = time.time()
         log.info("%s: walk done in %.0fs: %s", name, walked - started,
                  {k: v for k, v in end.items() if k not in ("users", "groups")})
+        # /local is small: the raw lines, the old and the new database don't
+        # all fit at once for a big tree. query.py reads shire's copy meanwhile.
+        (WORK / f"{name}.sqlite").unlink(missing_ok=True)
         db = connect(new_path)
         try:
             ndirs = build(t, raw, db, end)
@@ -274,7 +290,10 @@ def scan(t):
     os.replace(new_path, final)
     log.info("%s: built %d directories in %.0fs (%.0f MB); copying to shire", name, ndirs,
              time.time() - walked, final.stat().st_size / 1e6)
+    # Old copy out first, so shire never holds two (PLAN.md, "Size budget");
+    # the temporary name keeps readers from opening a half-written file.
     tmp = SHIRE / f".{name}.sqlite.tmp"
+    (SHIRE / f"{name}.sqlite").unlink(missing_ok=True)
     shutil.copyfile(final, tmp)
     os.replace(tmp, SHIRE / f"{name}.sqlite")
     duration = time.time() - started

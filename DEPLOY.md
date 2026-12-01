@@ -97,7 +97,7 @@ closes.
 | Live database | `/local/gadget-monitor/vm` | One year retention; series caps (20k per hour, 50k per day). The backup refuses to copy anything if it grows past 4.5 GiB |
 | Grafana state | `/local/gadget-monitor/grafana` | small |
 | Backups | `/service/shire/gadget-monitor/backup/{latest,daily}` | 2 × the live database, so under 10 GB |
-| Disk tracker databases | `/local/gadget-monitor/disk-tracker`, copy in `/service/shire/gadget-monitor/disk-tracker` | One per target, rebuilt daily; about 120 bytes per directory scanned. During a scan, `/local` also holds the raw walker output and the new database |
+| Disk tracker databases | `/local/gadget-monitor/disk-tracker`, copy in `/service/shire/gadget-monitor/disk-tracker` | One per target, rebuilt daily: about 125 bytes per directory scanned, plus about 200 bytes per directory of raw walker output on `/local` during a scan (README.md, "Disk tracker") |
 
 Today the database is a few MB. Growth comes from the number of distinct
 series, not from depth of history (see README.md, "Adding a check"). The

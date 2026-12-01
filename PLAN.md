@@ -115,8 +115,8 @@ Where the build differs from the original plan:
   once a day, walks `/astro/store/shire` on shire over SSH and builds a
   SQLite database of space by directory and owner (README.md, "Disk
   tracker"). It is not a probe and writes only a handful of
-  `gadget_disk_tracker_*` series. Its database copy on shire is outside the
-  10 GB budget below, which covers the metrics backups; see "Size budget".
+  `gadget_disk_tracker_*` series. How its database copy on shire fits the
+  10 GB budget is open; see "Size budget".
 - **The VM reboot test has not been run.** It would end the session doing
   the build. `kill -9` of a container was verified to restart it.
 
@@ -384,9 +384,12 @@ A missing data point then always comes with a reason you can see.
   database without limit.
 - **The live database is held to 4.5 GB.** latest + daily ≤ 9 GB, plus
   grafana.db, stays under 10 GB.
-- **The disk tracker's databases are extra.** Each is rebuilt daily and
-  replaced on shire, about 120 bytes per directory scanned. Not yet
-  measured for all of `/astro/store/shire` (see README.md, "Disk tracker").
+- **The disk tracker's copy on shire is not budgeted yet.** It is replaced
+  daily (one copy at a time), about 125 bytes per directory scanned. For
+  `/astro/store/shire` that may be several GB (about 9% of its 353 million
+  inodes are directories, if the first hour of a scan is typical), which
+  would not fit beside 9 GB of backups. Whether it counts against the 10 GB
+  is still to be decided (#53).
 - **Watchdog:** the backup container measures `/local/gadget-monitor/vm`
   before each run and **refuses to copy anything to shire** if the database
   is over 4.5 GB. It writes `gadget_storage_bytes{location}` and
