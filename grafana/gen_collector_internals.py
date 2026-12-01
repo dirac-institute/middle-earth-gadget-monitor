@@ -59,8 +59,9 @@ def state_timeline(title, grid, targets, desc, on, off):
                  color={"mode": "thresholds"},
                  thresholds={"mode": "absolute", "steps": [{"color": CRIT, "value": None}, {"color": GOOD, "value": 1}]})
 
-def stat(title, grid, targets, desc, unit, steps, decimals=None):
+def stat(title, grid, targets, desc, unit, steps, decimals=None, mappings=None):
     d = {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": steps}}
+    if mappings: d["mappings"] = mappings
     if decimals is not None: d["decimals"] = decimals
     return panel("stat", title, grid, targets, desc, unit, None, None,
                  {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False},
@@ -106,6 +107,25 @@ panels = [
        [target(f'gadget_check_lines_dropped{{{H}}} > 0', "{{host}} / {{check}}")],
        "Malformed or excess (>500) output lines discarded by the collector. Empty is good.",
        "short"),
+    # The disk tracker writes once per scan (daily), hence last_over_time.
+    row("Disk tracker", 30),
+    stat("Last disk scan", (0, 31, 6, 4),
+        [target('time() - last_over_time(gadget_disk_tracker_last_success_timestamp_seconds[8d])', "{{target}}", instant=True)],
+        "Age of the newest complete disk-tracker scan of each target (README.md, 'Disk tracker'). Scans start about a day apart and take hours.",
+        "s", [{"color": GOOD, "value": None}, {"color": WARN, "value": 2 * 86400}, {"color": CRIT, "value": 3 * 86400}]),
+    stat("Disk scan running", (6, 31, 6, 4),
+        [target('last_over_time(gadget_disk_tracker_scan_running[8d])', "{{target}}", instant=True)],
+        "Whether a scan is in progress now. A deploy or restart kills a running scan, and the next one starts from the beginning.",
+        None, [{"color": "text", "value": None}], mappings=[{"type": "value", "options": {
+            "1": {"text": "Scanning", "index": 0}, "0": {"text": "Idle", "index": 1}}}]),
+    stat("Disk scan duration", (12, 31, 6, 4),
+        [target('last_over_time(gadget_disk_tracker_scan_seconds[8d])', "{{target}}", instant=True)],
+        "Wall time of the last complete scan: walking the tree on the host, then building the database.",
+        "s", [{"color": "text", "value": None}]),
+    stat("Unreadable directories", (18, 31, 6, 4),
+        [target('last_over_time(gadget_disk_tracker_unreadable_dirs[8d])', "{{target}}", instant=True)],
+        "Directories the scan's login could not list in the last scan. What is in them is missing from every total.",
+        "short", [{"color": "text", "value": None}]),
 ]
 
 dash = {

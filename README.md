@@ -655,7 +655,8 @@ the host's inode cache is warm.
 **Metrics**, per target (`target` label), pushed to VictoriaMetrics after
 each scan: `gadget_disk_tracker_scan_running`, `_scan_success`,
 `_last_success_timestamp_seconds`, `_scan_seconds`, `_walk_seconds`,
-`_dirs`, `_files`, `_bytes`, `_unreadable_dirs`, `_stat_errors`. A failed scan
+`_dirs`, `_files`, `_bytes`, `_unreadable_dirs`, `_stat_errors`; the **Disk tracker** row
+of Gadget collector internals shows them. A failed scan
 is retried after an hour. A restart of the container (any deploy) kills a
 scan in progress, and the next one starts from scratch right away.
 
