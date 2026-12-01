@@ -173,7 +173,9 @@ podman compose up -d
    `config/service_vms.toml`.
 4. On a target, `ps -u astro-gadget -f` (on shire, `ps -u astro-gadgetmon -f`)
    should show exactly one
-   `python3 -I -u -c import sys;...` agent.
+   `python3 -I -u -c import sys;...` agent. On shire, while a disk tracker
+   scan runs, there is one more (`...'disk-tracker-walker'...`, niced) and no
+   other.
 5. **Last backup** (Gadget collector internals) shows under an hour after the first `:07`.
 6. `podman logs gadget-monitor-disk-tracker` lists the targets and, unless
    a scan finished less than a day ago, says `scanning`. A scan of shire

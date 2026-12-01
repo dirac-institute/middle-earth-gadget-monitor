@@ -35,10 +35,16 @@ import json
 import os
 import pwd
 import queue
+import signal
 import stat
 import sys
 import threading
 import time
+
+# Die on the first write after the SSH session is gone (the container was
+# restarted, say). Python ignores SIGPIPE by default, and the BrokenPipeError
+# would only end the thread that hit it, leaving the walker behind on the host.
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 
 job = json.loads(sys.stdin.buffer.readline())
 ROOT = os.fsencode(job["root"].rstrip("/") or "/")
