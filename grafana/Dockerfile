@@ -1,4 +1,4 @@
-FROM docker.io/grafana/grafana:13.2.3
+FROM docker.io/grafana/grafana:13.2.7
 
 # Datasource, dashboard provider, and dashboards are baked in so a deploy is
 # fully described by the repo. grafana.db (users, UI-saved dashboards) lives
