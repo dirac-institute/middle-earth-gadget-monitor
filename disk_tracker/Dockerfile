@@ -16,8 +16,8 @@ COPY disk_tracker/*.py              /srv/disk_tracker/
 COPY config/disk_tracker.toml       /srv/config/
 COPY config/known_hosts             /srv/config/
 
-# SQLite's sort spills go next to the databases (local disk), not the
+# SQLite's sort spills go next to the databases (on shire), not the
 # container's own filesystem.
-ENV SQLITE_TMPDIR=/srv/work
+ENV SQLITE_TMPDIR=/srv/shire
 
 CMD ["python3", "-u", "/srv/disk_tracker/tracker.py"]

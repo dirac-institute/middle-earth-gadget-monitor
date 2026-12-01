@@ -158,7 +158,7 @@ def cmd_user(db, args):
 
 def main():
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--db", help="database file (default: the one in /srv/work)")
+    common.add_argument("--db", help="database file (default: the one in /srv/shire)")
     common.add_argument("--apparent", action="store_true", help="file sizes rather than allocated space")
     common.add_argument("--limit", type=int, default=30, help="rows to print (default 30)")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
