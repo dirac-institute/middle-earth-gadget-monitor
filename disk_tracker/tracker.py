@@ -289,15 +289,19 @@ def scan(t):
 
 
 def last_started(t):
-    """When the scan in this target's current database started (0 if none)."""
+    """When the scan in this target's current database started; 0 if there is
+    none, or if it was of another host or directory."""
     try:
         db = sqlite3.connect(f"file:{WORK / (t['name'] + '.sqlite')}?mode=ro", uri=True)
         try:
-            return db.execute("SELECT value FROM scan WHERE key = 'started'").fetchone()[0]
+            scan = dict(db.execute("SELECT key, value FROM scan"))
         finally:
             db.close()
     except Exception:
         return 0
+    if (scan.get("address"), scan.get("root")) != (t["address"], t["root"]):
+        return 0
+    return scan.get("started", 0)
 
 
 def install_key():
