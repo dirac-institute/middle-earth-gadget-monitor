@@ -135,9 +135,8 @@ fi
 # ── Local state directories ────────────────────────────────────────────────
 echo
 echo "== Local state ($LOCAL_DIR) =="
-install -d -m 0750 -o "$SVC_UID" -g "$SVC_GID" "$LOCAL_DIR" "$LOCAL_DIR/vm" "$LOCAL_DIR/grafana" \
-    "$LOCAL_DIR/disk-tracker"
-echo "  ok   $LOCAL_DIR/{vm,grafana,disk-tracker} owned by $SVC_USER"
+install -d -m 0750 -o "$SVC_UID" -g "$SVC_GID" "$LOCAL_DIR" "$LOCAL_DIR/vm" "$LOCAL_DIR/grafana"
+echo "  ok   $LOCAL_DIR/{vm,grafana} owned by $SVC_USER"
 
 # ── Shire: backups and secrets ─────────────────────────────────────────────
 echo

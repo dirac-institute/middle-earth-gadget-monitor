@@ -64,7 +64,7 @@ internals** shows an age under an hour.
 | `gadget-monitor-grafana` | built from `grafana/` | `/local/gadget-monitor/grafana` | `127.0.0.1:8080` |
 | `gadget-monitor-collector` | built from `collector/Dockerfile` | none (the SSH key is copied to its tmpfs at start) | outbound SSH |
 | `gadget-monitor-backup` | built from `backup/` | `/local/gadget-monitor`, shire `backup/` | compose network |
-| `gadget-monitor-disk-tracker` | built from `disk_tracker/Dockerfile` | `/local/gadget-monitor/disk-tracker`, shire `disk-tracker/` | outbound SSH, compose network |
+| `gadget-monitor-disk-tracker` | built from `disk_tracker/Dockerfile` | shire `disk-tracker/` | outbound SSH, compose network |
 | `gadget-monitor-service-vm` | built from `monitoring/` | none (the VM's `/` read-only at `/host`) | port 9110 on every interface |
 
 All six run as astro-gadget (uid 1734450). That is required to read the
@@ -97,7 +97,7 @@ closes.
 | Live database | `/local/gadget-monitor/vm` | One year retention; series caps (20k per hour, 50k per day). The backup refuses to copy anything if it grows past 4.5 GiB |
 | Grafana state | `/local/gadget-monitor/grafana` | small |
 | Backups | `/service/shire/gadget-monitor/backup/{latest,daily}` | 2 × the live database, so under 10 GB |
-| Disk tracker databases | `/local/gadget-monitor/disk-tracker`, copy in `/service/shire/gadget-monitor/disk-tracker` | One per target, rebuilt daily: about 125 bytes per directory scanned, plus about 200 bytes per directory of raw walker output on `/local` during a scan (README.md, "Disk tracker") |
+| Disk tracker databases | `/service/shire/gadget-monitor/disk-tracker` (nothing on `/local`) | One per target, rebuilt daily: about 125 bytes per directory scanned, plus, during a scan, about 200 bytes per directory of raw walker output and the new database beside the old (README.md, "Disk tracker"). Outside the 10 GB budget (PLAN.md) |
 
 Today the database is a few MB. Growth comes from the number of distinct
 series, not from depth of history (see README.md, "Adding a check"). The

@@ -131,9 +131,8 @@ services:
     volumes:
       # Read once at startup and copied to /dev/shm, as in the collector.
       - "${GADGET_SSH_KEY}:/run/secrets/ssh-key:ro"
-      # Databases are built and queried here (local disk) ...
-      - "${GADGET_LOCAL_DIR}/disk-tracker:/srv/work:z"
-      # ... and a copy of each finished one goes to shire.
+      # Databases are built and queried here, on shire: a big tree's
+      # database doesn't fit on /local.
       - "${GADGET_SHIRE_DIR}/disk-tracker:/srv/shire"
     restart: unless-stopped
     labels:

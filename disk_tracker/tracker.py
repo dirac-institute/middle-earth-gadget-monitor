@@ -16,17 +16,17 @@ watcher that runs all the time), so rebuilding costs little beyond the scan,
 and it lets directory ids follow a depth-first order in which every subtree
 is one contiguous id range. README.md, "Disk tracker", has the schema.
 
-The database is built in /srv/work (${GADGET_LOCAL_DIR}/disk-tracker, local
-disk), kept there for fast queries, and copied to /srv/shire
-(${GADGET_SHIRE_DIR}/disk-tracker). Each scan's outcome goes to
-VictoriaMetrics as gadget_disk_tracker_*.
+Everything lives in /srv/shire (${GADGET_SHIRE_DIR}/disk-tracker): a big
+tree's database doesn't fit on the VM's /local. The raw lines and the new
+database are built there under hidden names, and the new one is renamed over
+the old, so readers always see a finished database. Each scan's outcome goes
+to VictoriaMetrics as gadget_disk_tracker_*.
 """
 
 import json
 import logging
 import os
 import shlex
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -39,7 +39,6 @@ SRV = Path("/srv")
 CONFIG_FILE = SRV / "config" / "disk_tracker.toml"
 KNOWN_HOSTS = SRV / "config" / "known_hosts"
 WALKER = SRV / "disk_tracker" / "walker.py"
-WORK = SRV / "work"
 SHIRE = SRV / "shire"
 KEY_SRC = Path("/run/secrets/ssh-key")
 KEY_COPY = Path("/dev/shm/gadget-ssh-key")
@@ -257,7 +256,7 @@ def build(t, raw, db, end):
 
 def scan(t):
     name = t["name"]
-    raw_path, new_path = WORK / f"{name}.raw.sqlite", WORK / f"{name}.new.sqlite"
+    raw_path, new_path = SHIRE / f".{name}.raw.sqlite", SHIRE / f".{name}.new.sqlite"
     for p in (raw_path, new_path):
         p.unlink(missing_ok=True)
     started = time.time()
@@ -269,9 +268,6 @@ def scan(t):
         walked = time.time()
         log.info("%s: walk done in %.0fs: %s", name, walked - started,
                  {k: v for k, v in end.items() if k not in ("users", "groups")})
-        # /local is small: the raw lines, the old and the new database don't
-        # all fit at once for a big tree. query.py reads shire's copy meanwhile.
-        (WORK / f"{name}.sqlite").unlink(missing_ok=True)
         db = connect(new_path)
         try:
             ndirs = build(t, raw, db, end)
@@ -286,16 +282,10 @@ def scan(t):
     finally:
         raw.close()
         raw_path.unlink(missing_ok=True)
-    final = WORK / f"{name}.sqlite"
+    final = SHIRE / f"{name}.sqlite"
     os.replace(new_path, final)
-    log.info("%s: built %d directories in %.0fs (%.0f MB); copying to shire", name, ndirs,
+    log.info("%s: built %d directories in %.0fs (%.0f MB)", name, ndirs,
              time.time() - walked, final.stat().st_size / 1e6)
-    # Old copy out first, so shire never holds two (PLAN.md, "Size budget");
-    # the temporary name keeps readers from opening a half-written file.
-    tmp = SHIRE / f".{name}.sqlite.tmp"
-    (SHIRE / f"{name}.sqlite").unlink(missing_ok=True)
-    shutil.copyfile(final, tmp)
-    os.replace(tmp, SHIRE / f"{name}.sqlite")
     duration = time.time() - started
     log.info("%s: done in %.0fs: %.3f TB in %d files", name, duration, nbytes / 1e12, nfiles)
     push_metrics(name, {
@@ -311,7 +301,7 @@ def last_started(t):
     """When the scan in this target's current database started; 0 if there is
     none, or if it was of another host or directory."""
     try:
-        db = sqlite3.connect(f"file:{WORK / (t['name'] + '.sqlite')}?mode=ro", uri=True)
+        db = sqlite3.connect(f"file:{SHIRE / (t['name'] + '.sqlite')}?mode=ro&immutable=1", uri=True)
         try:
             scan = dict(db.execute("SELECT key, value FROM scan"))
         finally:

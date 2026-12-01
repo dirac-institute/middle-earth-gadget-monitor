@@ -22,7 +22,7 @@ fi
 # shellcheck source=service.conf
 source "$CONF_FILE"
 
-mkdir -p "$DEV/local/vm" "$DEV/local/grafana" "$DEV/local/disk-tracker" \
+mkdir -p "$DEV/local/vm" "$DEV/local/grafana" \
     "$DEV/shire/backup" "$DEV/shire/secrets" "$DEV/shire/disk-tracker"
 [ -f "$DEV/local/.seeded" ] || echo "dev $(date -u +%FT%TZ)" > "$DEV/local/.seeded"
 if [ ! -s "$DEV/shire/secrets/grafana-admin-password" ]; then

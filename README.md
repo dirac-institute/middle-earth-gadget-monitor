@@ -590,20 +590,16 @@ on the host (sent over stdin, like the agent; `nice 19`, `ionice` best-effort
 7). The walker lstats every file under the root with a pool of threads (16 by
 default; a large directory is split into chunks of 2000 names so it spreads
 over the pool) and sends back one JSON line per directory: its owner, mtime,
-and the files directly in it summed by owner. The container stores those
-lines in `<name>.raw.sqlite` as they arrive, then builds a new database from
-them and swaps it in:
-
-- `/local/gadget-monitor/disk-tracker/<name>.sqlite`, the copy queries use;
-- `/service/shire/gadget-monitor/disk-tracker/<name>.sqlite`, a copy on
-  shire (written to a temporary name, then renamed).
-
-`/local` is only 16 GB, so to keep peak use down the old local database is
-deleted when the walk ends, before the build (a few minutes; `query.py`
-reads shire's copy meanwhile), and shire's old copy is deleted before the
-new one is copied. Expect about 200 bytes per directory for the raw lines
-and 125 for the database (measured on 7.5 million directories: 1.5 GB raw,
-0.94 GB built in 36 s, 0.9 GB of memory).
+and the files directly in it summed by owner. Everything is kept on shire,
+in `/service/shire/gadget-monitor/disk-tracker` (a big tree's database
+doesn't fit on the VM's 16 GB `/local`). The container stores the walker's
+lines in `.<name>.raw.sqlite` as they arrive, then builds
+`.<name>.new.sqlite` from them and renames it over `<name>.sqlite`, the
+database queries use, so a reader never sees a half-built one. Expect about
+200 bytes per directory for the raw lines and 125 for the database
+(measured on 7.5 million directories: 1.5 GB raw, 0.94 GB built in 36 s on
+local disk, 0.9 GB of memory); during a build the raw lines, the old
+database and the new one are all there.
 
 Ask it with `disk_tracker/query.py` in the container:
 
@@ -618,7 +614,7 @@ $Q user ecbellm /astro/store/shire/aheinze   # one user's space there, by group
 
 Sizes are allocated space, as `du` counts it (`st_blocks`); `--apparent`
 gives file sizes instead. Any SQLite client can read the database too; open
-it read-only (`file:...?mode=ro&immutable=1` for the copy on NFS).
+it read-only (`file:...?mode=ro&immutable=1`, since it is on NFS).
 
 **Schema.** Directories are numbered depth-first, so every subtree is one
 range of ids, `id` to `last`:
