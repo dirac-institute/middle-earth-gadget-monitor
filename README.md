@@ -54,6 +54,10 @@ whose password is on shire (see `SECRETS.md`).
   only the hosts; whether the monitor itself is working (check status, SSH
   sessions, backups) is on Gadget collector internals, linked from its
   toolbar.
+- The **disk tracker** (`disk_tracker/`, its own container) is a companion
+  rather than a probe: once a day it walks a big shared directory tree
+  (`/astro/store/shire`) and writes a SQLite database of space by
+  directory and owner. See "Disk tracker" below.
 
 ## Adding a check
 
@@ -575,6 +579,85 @@ which VictoriaMetrics divides by the whole window), so the tiles are right
 from the second sample on. In the probe's first day ever, the graphs read
 high: in range queries VictoriaMetrics counts the counter's first sample as
 an increase from zero. That goes away once the series is a day old.
+
+## Disk tracker
+
+`gadget-monitor-disk-tracker` answers "where is the space on the big shared
+disks, and whose is it?" for each target in `config/disk_tracker.toml` (a
+host and a directory; today shire's `/astro/store/shire`). About every 24
+hours it logs in with the collector's key and runs `disk_tracker/walker.py`
+on the host (sent over stdin, like the agent; `nice 19`, `ionice` best-effort
+7). The walker lstats every file under the root with a pool of threads (16 by
+default; a large directory is split into chunks of 2000 names so it spreads
+over the pool) and sends back one JSON line per directory: its owner, mtime,
+and the files directly in it summed by owner. The container turns that into
+a new SQLite database and swaps it in:
+
+- `/local/gadget-monitor/disk-tracker/<name>.sqlite`, the copy queries use;
+- `/service/shire/gadget-monitor/disk-tracker/<name>.sqlite`, a copy on
+  shire (written to a temporary name, then renamed).
+
+Ask it with `disk_tracker/query.py` in the container:
+
+```bash
+Q="podman exec gadget-monitor-disk-tracker python3 /srv/disk_tracker/query.py"
+$Q info                                   # when the scan ran, how long, totals
+$Q du /astro/store/shire --depth 2        # biggest directories, two levels down
+$Q owners /astro/store/shire/ecbellm      # space by user under a directory
+$Q owners --groups                        # by user:group, whole tree
+$Q user ecbellm /astro/store/shire/aheinze   # one user's space there, by group
+```
+
+Sizes are allocated space, as `du` counts it (`st_blocks`); `--apparent`
+gives file sizes instead. Any SQLite client can read the database too; open
+it read-only (`file:...?mode=ro&immutable=1` for the copy on NFS).
+
+**Schema.** Directories are numbered depth-first, so every subtree is one
+range of ids, `id` to `last`:
+
+| Table | Rows | Holds |
+|---|---|---|
+| `dirs` | one per directory | `parent`, `last`, `name`, `uid`, `gid`, `ino`, `mtime`, `ctime`, `error` (e.g. `EACCES`), and totals for the whole subtree: `bytes`, `apparent_bytes`, `files`, `subdirs`, `unreadable` |
+| `usage` | one per directory and owner | `files`, `bytes`, `apparent_bytes` directly in that directory (plus the directory's own blocks), keyed `(dir, uid, gid)` |
+| `owners` | one per owner | `usage` summed over the whole tree |
+| `users`, `groups` | | names, as the host resolves them |
+| `scan` | key/value | target, root, start and end times, walk and build seconds, counts of directories, files, unreadable directories and errors |
+
+The three questions it is built for:
+- **a directory's total:** its `dirs` row (find it by `parent` and `name`,
+  indexed);
+- **an owner's total:** `owners`;
+- **an owner's total under a directory:** `SELECT uid, gid, sum(bytes) FROM
+  usage WHERE dir BETWEEN :id AND :last GROUP BY uid, gid`, one range scan
+  of the primary key.
+
+**What is counted.** Regular files and anything else that isn't a
+directory or symlink, plus each directory's own blocks. Symlinks are not
+followed and not counted: what they point to is counted where it lives, if
+that is under the root. Mount points are not crossed. A file with several
+hard links is counted once, in whichever of its directories sorts first, so
+a subtree holding several links to the same data counts it once. The walker
+runs as the login user (`astro-gadgetmon` on shire, not root), so a
+directory it can't list is recorded with its error and its contents are
+missing from every total; `unreadable` on each `dirs` row says how many
+such directories a subtree has, and `query.py` prints it.
+
+**Why it rebuilds instead of updating.** A file that grows doesn't change
+its directory's mtime, so the only way for an unprivileged walker to get
+sizes right is to lstat every file on every scan; that is nearly all the
+work. What could make a daily scan cheaper than the first needs root (XFS
+bulkstat reads every inode in disk order without walking paths) or a
+watcher that runs all the time (fanotify, which #53 rules out because the
+scan can't be guaranteed to run continuously). Given a full walk, a fresh build is a few minutes more and keeps the
+depth-first numbering. The second and later scans are faster anyway when
+the host's inode cache is warm.
+
+**Metrics**, per target (`target` label), pushed to VictoriaMetrics after
+each scan: `gadget_disk_tracker_scan_running`, `_scan_success`,
+`_last_success_timestamp_seconds`, `_scan_seconds`, `_walk_seconds`,
+`_dirs`, `_files`, `_bytes`, `_unreadable_dirs`, `_stat_errors`. A failed scan
+is retried after an hour. A restart of the container (any deploy) kills a
+scan in progress, and the next one starts from scratch right away.
 
 ## Local development
 

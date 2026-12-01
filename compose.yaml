@@ -3,11 +3,13 @@
 #   sudo ./init.sh
 #   podman compose up -d --build
 #
-# Five containers, all running as the service account from service.conf:
+# Six containers, all running as the service account from service.conf:
 #   victoriametrics  time-series database (data on local disk)
 #   grafana          dashboards, published on 127.0.0.1:8080
 #   collector        runs checks on the targets over persistent SSH sessions
 #   backup           hourly/daily backups of local state to /service/shire
+#   disk-tracker     daily scan of who uses the space on shire's big disks
+#                    (disk_tracker/; SQLite, not VictoriaMetrics)
 #   monitoring       this VM's CPU, memory and disks, on port 9110
 #                    (monitoring/, the same container every service VM runs)
 #
@@ -107,6 +109,32 @@ services:
     volumes:
       - "${GADGET_LOCAL_DIR}:/data:z"
       - "${GADGET_SHIRE_DIR}/backup:/shire"
+    restart: unless-stopped
+    labels:
+      idac.service: gadget-monitor
+
+  disk-tracker:
+    build:
+      context: .
+      dockerfile: disk_tracker/Dockerfile
+      args:
+        SVC_UID: "${SVC_UID}"
+        SVC_GID: "${SVC_GID}"
+        SVC_USER: "${SVC_USER}"
+    image: localhost/gadget-monitor/disk-tracker:latest
+    container_name: gadget-monitor-disk-tracker
+    # A real init as PID 1 so SIGTERM stops the container promptly.
+    init: true
+    user: "${SVC_UID}:${SVC_GID}"
+    environment:
+      GADGET_VM_URL: http://victoriametrics:8428
+    volumes:
+      # Read once at startup and copied to /dev/shm, as in the collector.
+      - "${GADGET_SSH_KEY}:/run/secrets/ssh-key:ro"
+      # Databases are built and queried here (local disk) ...
+      - "${GADGET_LOCAL_DIR}/disk-tracker:/srv/work:z"
+      # ... and a copy of each finished one goes to shire.
+      - "${GADGET_SHIRE_DIR}/disk-tracker:/srv/shire"
     restart: unless-stopped
     labels:
       idac.service: gadget-monitor

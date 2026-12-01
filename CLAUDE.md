@@ -51,7 +51,7 @@ There is no test suite. Test against the real thing:
   `gadget_check_lines_dropped`, `gadget_ssh_connected`, ...) show whether a
   new check runs cleanly.
 - **The whole stack:** deploy, then walk "Verifying a deployment" in
-  DEPLOY.md (steps 1-6; skip the reboot).
+  DEPLOY.md (steps 1-7; skip the reboot).
 - `shellcheck` any shell you change; `python3 -m py_compile` any Python.
 
 ### Never deploy these to the live stack for testing

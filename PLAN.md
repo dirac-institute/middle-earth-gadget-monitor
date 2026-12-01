@@ -111,6 +111,12 @@ Where the build differs from the original plan:
   times the NFS servers, not local memory. `init.sh` builds the environments over
   SSH (`conda/setup.sh`, its own Miniconda per location, conda-forge only).
   About 50 series.
+- **Added after the plan: disk tracker** (#53). A sixth container that,
+  once a day, walks `/astro/store/shire` on shire over SSH and builds a
+  SQLite database of space by directory and owner (README.md, "Disk
+  tracker"). It is not a probe and writes only a handful of
+  `gadget_disk_tracker_*` series. Its database copy on shire is outside the
+  10 GB budget below, which covers the metrics backups; see "Size budget".
 - **The VM reboot test has not been run.** It would end the session doing
   the build. `kill -9` of a container was verified to restart it.
 
@@ -182,7 +188,7 @@ Where the build differs from the original plan:
                               (python3, shipped over stdin)
 ```
 
-Five containers, all running as uid 1734450:
+Six containers, all running as uid 1734450:
 
 | Service | Image | Role |
 |---|---|---|
@@ -190,6 +196,7 @@ Five containers, all running as uid 1734450:
 | `grafana` | official `grafana/grafana-oss`, pinned | Frontend. Published on `127.0.0.1:8080` |
 | `collector` | built from this repo (Python + OpenSSH client) | Schedules checks, manages the SSH connections, writes samples |
 | `backup` | built from this repo (vmbackup/vmrestore binaries + sqlite3) | Hourly and daily backups to shire, size watchdog |
+| `disk-tracker` | built from this repo (Python + OpenSSH client) | Daily scan of space by directory and owner on shire, into SQLite (added for #53) |
 | `monitoring` | built from `monitoring/` (Python) | This VM's CPU, memory and disks on port 9110, polled by the collector like any other VM (added for #19) |
 
 Apache and the hello-world Flask app are removed. Grafana serves HTTP itself,
@@ -377,6 +384,9 @@ A missing data point then always comes with a reason you can see.
   database without limit.
 - **The live database is held to 4.5 GB.** latest + daily ≤ 9 GB, plus
   grafana.db, stays under 10 GB.
+- **The disk tracker's databases are extra.** Each is rebuilt daily and
+  replaced on shire, about 120 bytes per directory scanned. Not yet
+  measured for all of `/astro/store/shire` (see README.md, "Disk tracker").
 - **Watchdog:** the backup container measures `/local/gadget-monitor/vm`
   before each run and **refuses to copy anything to shire** if the database
   is over 4.5 GB. It writes `gadget_storage_bytes{location}` and

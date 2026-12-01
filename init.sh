@@ -135,8 +135,9 @@ fi
 # ── Local state directories ────────────────────────────────────────────────
 echo
 echo "== Local state ($LOCAL_DIR) =="
-install -d -m 0750 -o "$SVC_UID" -g "$SVC_GID" "$LOCAL_DIR" "$LOCAL_DIR/vm" "$LOCAL_DIR/grafana"
-echo "  ok   $LOCAL_DIR/{vm,grafana} owned by $SVC_USER"
+install -d -m 0750 -o "$SVC_UID" -g "$SVC_GID" "$LOCAL_DIR" "$LOCAL_DIR/vm" "$LOCAL_DIR/grafana" \
+    "$LOCAL_DIR/disk-tracker"
+echo "  ok   $LOCAL_DIR/{vm,grafana,disk-tracker} owned by $SVC_USER"
 
 # ── Shire: backups and secrets ─────────────────────────────────────────────
 echo
@@ -144,7 +145,7 @@ echo "== Shire ($SHIRE_DIR) =="
 if ! as_svc 60 test -d /service/shire; then
     fatal "/service/shire is not reachable as $SVC_USER (missing, hung, or permission denied)"
 fi
-as_svc 60 mkdir -p "$SHIRE_DIR/backup" "$SHIRE_DIR/secrets"
+as_svc 60 mkdir -p "$SHIRE_DIR/backup" "$SHIRE_DIR/secrets" "$SHIRE_DIR/disk-tracker"
 as_svc 60 chmod 0700 "$SHIRE_DIR/secrets"
 
 PW_FILE="$SHIRE_DIR/secrets/grafana-admin-password"
