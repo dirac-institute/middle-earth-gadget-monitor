@@ -70,6 +70,10 @@ services:
     image: localhost/gadget-monitor/front:latest
     container_name: gadget-monitor-front
     user: "${SVC_UID}:${SVC_GID}"
+    # The image's SIGWINCH is a graceful stop, which waits for open Grafana
+    # connections and gets killed after 10 s; SIGTERM stops at once, so a
+    # restart (tools/logs_ingest_user.sh) is a second or two of 503s.
+    stop_signal: SIGTERM
     volumes:
       # The htpasswd files, copied to /dev/shm at start (front/entrypoint.sh).
       - "${GADGET_SHIRE_DIR}/secrets:/run/secrets/front:ro"
