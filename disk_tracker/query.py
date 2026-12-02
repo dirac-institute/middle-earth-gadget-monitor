@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """Ask a disk-tracker database where the space is.
 
-  query.py info                  the scan: when, how long, totals
-  query.py du [PATH] [--depth N]  a directory's subdirectories, biggest first
+  query.py info                   the last scan: when, how long, totals
+  query.py du [PATH] [--depth N]  PATH's total; with --depth, the totals of
+                                  its subdirectories N levels down too
   query.py owners [PATH]          space by user (--groups: user:group), under PATH
   query.py user NAME [PATH]       one user's (or uid's) space by group, under PATH
 
-Every command takes --db FILE, --apparent and --limit N.
+Every command takes --db FILE and --apparent; owners and user take --limit N.
 PATH is absolute (under the scanned root) or relative to it. FILE defaults to
 the only database in /srv/shire, so in the container this is enough:
 
-  podman exec gadget-monitor-disk-tracker python3 /srv/disk_tracker/query.py du /astro/store/shire
+  podman exec gadget-monitor-disk-tracker python3 /srv/disk_tracker/query.py du /astro/store/shire --depth 1
 
 Sizes are allocated space (as du); add --apparent for file sizes instead.
+Every total is of the whole tree under a directory.
 """
 
 import argparse
@@ -20,6 +22,8 @@ import glob
 import sqlite3
 import sys
 import time
+
+SEP, END = "\x01", "\x02"  # as in tracker.py
 
 
 def human(n):
@@ -31,40 +35,38 @@ def human(n):
 
 def open_db(path):
     if path is None:
-        # A scan's work files are hidden (.<name>.raw.sqlite), so glob skips them.
         found = glob.glob("/srv/shire/*.sqlite")
         if len(found) != 1:
             sys.exit(f"pick a database with --db: {found or 'none in /srv/shire'}")
         path = found[0]
-    # immutable: nothing writes a finished database, and it may be on NFS.
-    return sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+    # Read-only. A scan in progress doesn't get in the way: this reads the
+    # last scan that finished (WAL mode).
+    return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+
+
+def root_of(db):
+    return db.execute("SELECT value FROM scan WHERE key = 'root'").fetchone()[0].rstrip("/")
 
 
 def lookup(db, path):
-    """Path -> its dirs row id, following names down from the root."""
-    root = db.execute("SELECT value FROM scan WHERE key = 'root'").fetchone()[0].rstrip("/")
+    """Path -> its key in dirs."""
+    root = root_of(db)
     if path in (None, "", root, root + "/"):
-        return 1
+        return ""
     if path.startswith(root + "/"):
         path = path[len(root) + 1:]
     elif path.startswith("/"):
         sys.exit(f"{path} is not under the scanned root {root}")
-    did = 1
-    for part in path.strip("/").split("/"):
-        row = db.execute("SELECT id FROM dirs WHERE parent = ? AND name = ?", (did, part)).fetchone()
-        if row is None:
-            sys.exit(f"no directory {part!r} in {full_path(db, did)}")
-        did = row[0]
-    return did
+    # The walker writes a backslash in a name as \\ and \x01 as \x01 (walker.py).
+    parts = [p.replace("\\", "\\\\").replace(SEP, "\\x01") for p in path.strip("/").split("/")]
+    key = "".join(SEP + p for p in parts)
+    if not db.execute("SELECT 1 FROM dirs WHERE key = ?", (key,)).fetchone():
+        sys.exit(f"no directory {path!r} under {root}")
+    return key
 
 
-def full_path(db, did):
-    root = db.execute("SELECT value FROM scan WHERE key = 'root'").fetchone()[0].rstrip("/")
-    parts = []
-    while did != 1:
-        did, name = db.execute("SELECT parent, name FROM dirs WHERE id = ?", (did,)).fetchone()
-        parts.append(name)
-    return "/".join([root] + parts[::-1])
+def full_path(db, key):
+    return root_of(db) + key.replace(SEP, "/")
 
 
 def names(db):
@@ -80,49 +82,64 @@ def cmd_info(db, args):
             v = time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(v))
         print(f"{k:18} {v}")
     nbytes, files, dirs, unreadable = db.execute(
-        "SELECT bytes, files, subdirs, unreadable FROM dirs WHERE id = 1").fetchone()
+        "SELECT bytes, files, subdirs, unreadable FROM dirs WHERE key = ''").fetchone()
     print(f"{'total':18} {human(nbytes)} in {files} files, {dirs} directories ({unreadable} unreadable)")
 
 
+def children(db, key, col):
+    """The directories directly under key: each is the first key after the
+    previous one's subtree, so this costs one index seek per child."""
+    lo, hi = key + SEP, key + END
+    while True:
+        row = db.execute(f"SELECT key, {col}, files, unreadable FROM dirs "
+                         "WHERE key >= ? AND key < ? ORDER BY key LIMIT 1", (lo, hi)).fetchone()
+        if row is None:
+            return
+        yield row
+        lo = row[0] + END
+
+
 def cmd_du(db, args):
-    did = lookup(db, args.path)
+    """Like du -d N: the directory's total, then (with --depth) its
+    subdirectories' totals, biggest first, each followed by its own down to
+    depth N. Under each directory that is broken down, a line for the files
+    directly in it makes the lines one level down add up to its total."""
+    key = lookup(db, args.path)
     col = "apparent_bytes" if args.apparent else "bytes"
-    top = db.execute(f"SELECT id, last, {col}, files, unreadable FROM dirs WHERE id = ?", (did,)).fetchone()
-    base = full_path(db, did)
-    rows, frontier = [], [(did, base, 0)]
-    while frontier:
-        pid, ppath, depth = frontier.pop()
+
+    def show(key, nbytes, files, unreadable, depth):
+        note = f"  ({unreadable} unreadable directories not counted)" if unreadable else ""
+        print(f"{human(nbytes):>11} {files:>12} files  {'  ' * depth}{full_path(db, key)}{note}")
         if depth >= args.depth:
-            continue
-        for cid, name, nbytes, files, unreadable in db.execute(
-                f"SELECT id, name, {col}, files, unreadable FROM dirs WHERE parent = ?", (pid,)):
-            rows.append((nbytes, files, unreadable, f"{ppath}/{name}"))
-            frontier.append((cid, f"{ppath}/{name}", depth + 1))
-    rows.sort(reverse=True)
-    for nbytes, files, unreadable, path in rows[:args.limit]:
-        note = f"  ({unreadable} unreadable)" if unreadable else ""
-        print(f"{human(nbytes):>11} {files:>12} files  {path}{note}")
-    if len(rows) > args.limit:
-        print(f"... and {len(rows) - args.limit} more (--limit)")
-    note = f"  ({top[4]} unreadable directories not counted)" if top[4] else ""
-    print(f"{human(top[2]):>11} {top[3]:>12} files  {base} (total){note}")
+            return
+        subs = sorted(children(db, key, col), key=lambda r: -r[1])
+        if not subs:
+            return
+        here = (nbytes - sum(r[1] for r in subs), files - sum(r[2] for r in subs))
+        for sub in subs:
+            show(*sub, depth + 1)
+        print(f"{human(here[0]):>11} {here[1]:>12} files  {'  ' * (depth + 1)}(directly in "
+              f"{full_path(db, key)})")
+
+    nbytes, files, unreadable = db.execute(
+        f"SELECT {col}, files, unreadable FROM dirs WHERE key = ?", (key,)).fetchone()
+    show(key, nbytes, files, unreadable, 0)
 
 
-def owner_rows(db, did, col, where="", params=()):
-    if did == 1:
+def owner_rows(db, key, col, where="", params=()):
+    if not key:
         sql = f"SELECT uid, gid, files, {col} FROM owners WHERE 1 {where}"
         return db.execute(sql, params).fetchall()
-    first, last = db.execute("SELECT id, last FROM dirs WHERE id = ?", (did,)).fetchone()
-    sql = (f"SELECT uid, gid, sum(files), sum({col}) FROM usage "
-           f"WHERE dir BETWEEN ? AND ? {where} GROUP BY uid, gid")
-    return db.execute(sql, (first, last, *params)).fetchall()
+    sql = (f"SELECT uid, gid, sum(files), sum({col}) FROM direct "
+           f"WHERE dir >= ? AND dir < ? {where} GROUP BY uid, gid")
+    return db.execute(sql, (key, key + END, *params)).fetchall()
 
 
 def cmd_owners(db, args):
-    did = lookup(db, args.path)
+    key = lookup(db, args.path)
     col = "apparent_bytes" if args.apparent else "bytes"
     uname, gname = names(db)
-    rows = owner_rows(db, did, col)
+    rows = owner_rows(db, key, col)
     by_user = {}
     for uid, gid, files, nbytes in rows:
         u = by_user.setdefault(uid, [0, 0])
@@ -134,7 +151,7 @@ def cmd_owners(db, args):
     else:
         for uid, (files, nbytes) in sorted(by_user.items(), key=lambda r: -r[1][1])[:args.limit]:
             print(f"{human(nbytes):>11} {files:>12} files  {uname(uid)}")
-    print(f"under {full_path(db, did)}")
+    print(f"under {full_path(db, key)}")
 
 
 def cmd_user(db, args):
@@ -144,33 +161,34 @@ def cmd_user(db, args):
         if not args.name.isdigit():
             sys.exit(f"no user {args.name!r} owns anything in this scan")
         uid = int(args.name)
-    did = lookup(db, args.path)
+    key = lookup(db, args.path)
     col = "apparent_bytes" if args.apparent else "bytes"
     _, gname = names(db)
     total = [0, 0]
-    for _, gid, files, nbytes in sorted(owner_rows(db, did, col, "AND uid = ?", (uid,)),
-                                        key=lambda r: -r[3]):
+    for _, gid, files, nbytes in sorted(owner_rows(db, key, col, "AND uid = ?", (uid,)),
+                                        key=lambda r: -r[3])[:args.limit]:
         print(f"{human(nbytes):>11} {files:>12} files  group {gname(gid)}")
         total[0] += files
         total[1] += nbytes
-    print(f"{human(total[1]):>11} {total[0]:>12} files  {args.name}, under {full_path(db, did)}")
+    print(f"{human(total[1]):>11} {total[0]:>12} files  {args.name}, under {full_path(db, key)}")
 
 
 def main():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--db", help="database file (default: the one in /srv/shire)")
     common.add_argument("--apparent", action="store_true", help="file sizes rather than allocated space")
-    common.add_argument("--limit", type=int, default=30, help="rows to print (default 30)")
+    limit = argparse.ArgumentParser(add_help=False)
+    limit.add_argument("--limit", type=int, default=30, help="rows to print (default 30)")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("info", parents=[common])
     p = sub.add_parser("du", parents=[common])
     p.add_argument("path", nargs="?")
-    p.add_argument("--depth", type=int, default=1)
-    p = sub.add_parser("owners", parents=[common])
+    p.add_argument("--depth", type=int, default=0, help="levels of subdirectories to show (default 0)")
+    p = sub.add_parser("owners", parents=[common, limit])
     p.add_argument("path", nargs="?")
     p.add_argument("--groups", action="store_true", help="by user:group rather than by user")
-    p = sub.add_parser("user", parents=[common])
+    p = sub.add_parser("user", parents=[common, limit])
     p.add_argument("name")
     p.add_argument("path", nargs="?")
     args = ap.parse_args()
