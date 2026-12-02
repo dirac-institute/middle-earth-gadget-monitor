@@ -22,11 +22,15 @@ fi
 # shellcheck source=service.conf
 source "$CONF_FILE"
 
-mkdir -p "$DEV/local/vm" "$DEV/local/grafana" "$DEV/shire/backup" "$DEV/shire/secrets"
+mkdir -p "$DEV/local/vm" "$DEV/local/grafana" "$DEV/local/vl" "$DEV/local/goaccess/state" \
+    "$DEV/local/goaccess/reports" "$DEV/shire/backup" "$DEV/shire/secrets"
 [ -f "$DEV/local/.seeded" ] || echo "dev $(date -u +%FT%TZ)" > "$DEV/local/.seeded"
 if [ ! -s "$DEV/shire/secrets/grafana-admin-password" ]; then
     (umask 077; echo admin > "$DEV/shire/secrets/grafana-admin-password")
 fi
+for f in logs-ingest.htpasswd logs-reports.htpasswd; do
+    [ -e "$DEV/shire/secrets/$f" ] || (umask 077; : > "$DEV/shire/secrets/$f")
+done
 [ -e "$DEV/ssh-key" ] || (umask 077; : > "$DEV/ssh-key")
 
 export SVC_USER="$SVC_USER"

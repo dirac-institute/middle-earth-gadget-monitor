@@ -8,6 +8,8 @@ into the containers that need them.
 |---|---|---|---|
 | SSH private key | `/service/shire/astro-gadget-ssh-key.key` | collector | infrastructure |
 | Grafana admin password | `/service/shire/gadget-monitor/secrets/grafana-admin-password` | grafana | `init.sh`, if missing |
+| Log senders (one bcrypt entry per service VM) | `/service/shire/gadget-monitor/secrets/logs-ingest.htpasswd` | front | `init.sh` (empty); `tools/logs_ingest_user.sh` |
+| Report readers (bcrypt) | `/service/shire/gadget-monitor/secrets/logs-reports.htpasswd` | front | `init.sh` (empty); by hand |
 
 ## Ownership and root_squash
 
@@ -53,3 +55,12 @@ To change it, write the new password to the file and run
 
 Anonymous visitors get read-only access (Viewer). The admin account is for
 editing datasources, users and settings.
+
+## The log credentials
+
+Each service VM sends its logs with a password of its own (README.md,
+"Logs"). Only the bcrypt hash is kept here; `tools/logs_ingest_user.sh add`
+prints the password once, for the service's owner, who keeps it on their own
+shire area. The front door copies both htpasswd files to its tmpfs at start,
+so a shire hang can't stall ingestion or Grafana, and a change takes effect
+at `podman restart gadget-monitor-front` (the tool does that).
