@@ -8,6 +8,7 @@
 #                    log ingestion and the web reports (front/httpd.conf)
 #   victoriametrics  time-series database (data on local disk)
 #   victorialogs     web server logs from the service VMs (README.md, "Logs")
+#   goaccess         a traffic report per service from those logs, at /reports/
 #   grafana          dashboards, reached through front
 #   collector        runs checks on the targets over persistent SSH sessions
 #   backup           hourly/daily backups of local state to /service/shire
@@ -74,6 +75,23 @@ services:
       - "${GADGET_LOCAL_DIR}/goaccess/reports:/srv/reports:ro,z"
     ports:
       - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+    labels:
+      idac.service: gadget-monitor
+
+  goaccess:
+    build:
+      context: goaccess
+    image: localhost/gadget-monitor/goaccess:latest
+    container_name: gadget-monitor-goaccess
+    # A real init as PID 1 so SIGTERM stops the container promptly.
+    init: true
+    user: "${SVC_UID}:${SVC_GID}"
+    environment:
+      GADGET_VL_URL: http://victorialogs:9428
+    volumes:
+      # state/ (GoAccess databases, cursors) and reports/, which front serves.
+      - "${GADGET_LOCAL_DIR}/goaccess:/srv/goaccess:z"
     restart: unless-stopped
     labels:
       idac.service: gadget-monitor

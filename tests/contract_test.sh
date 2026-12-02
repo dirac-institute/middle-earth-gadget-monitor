@@ -48,10 +48,10 @@ dropped() { vl /metrics "" | sed -n 's/^vl_rows_dropped_total{reason="too_small_
 
 # A unique timestamp (microseconds) identifies this run's records.
 now=$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)
-yesterday=$(date -u -d "${now%.*} -1 day" +%Y-%m-%dT%H:%M:%SZ)
+yesterday=$(date -u -d "@$(( $(date +%s) - 86400 ))" +%Y-%m-%dT%H:%M:%SZ)
 clf() { date -u -d "$1" '+%d/%b/%Y:%H:%M:%S +0000'; }
-sed -e "s/@NOW@/$now/g" -e "s|@NOW_CLF@|$(clf "${now%.*}")|g" \
-    -e "s/@NOW_ERR@/$(date -u -d "${now%.*}" '+%a %b %d %H:%M:%S.000000 %Y')/g" \
+sed -e "s/@NOW@/$now/g" -e "s|@NOW_CLF@|$(clf "${now%.*}Z")|g" \
+    -e "s/@NOW_ERR@/$(date -u -d "${now%.*}Z" '+%a %b %d %H:%M:%S.000000 %Y')/g" \
     -e "s/@YESTERDAY@/$yesterday/g" -e "s|@YESTERDAY_CLF@|$(clf "$yesterday")|g" \
     "$HERE/contract-v1.ndjson" > "$TMP/fixture.ndjson"
 head -1 "$TMP/fixture.ndjson" > "$TMP/c11.ndjson"
