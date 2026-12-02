@@ -51,7 +51,7 @@ internals** shows an age under an hour.
 | `config/known_hosts` | Pinned SSH host keys for the targets |
 | `grafana/` | Grafana image: provisioned datasource and dashboards, entrypoint that syncs the admin password and locks the Admin folder, dashboard generators (`gen_hosts_overview.py`, `gen_websites.py`, `gen_postgres.py`, `gen_jupyterhub.py`, `gen_service_vms.py`, `gen_collector_internals.py`, `gen_metrics_storage.py`, `gen_nfs_server.py`, `gen_users.py`, sharing `user_usage.py`) |
 | `monitoring/` | Service VM monitor image and its compose settings (`monitoring/compose.yaml`, pulled into `compose.yaml` with `extends`): this VM's CPU, memory and disks on port 9110. The same folder goes into other service repos; see `monitoring/README.md` |
-| `disk_tracker/` | Disk tracker image: `tracker.py` (daily incremental scan, state and query databases, metrics), `walker.py` (sent to the host: stats the directories it is sent, lists the changed ones; Python 3.9, stdlib only), `query.py` (asks a database); config in `config/disk_tracker.toml`. See README.md, "Disk tracker" |
+| `disk_tracker/` | Disk tracker image: `tracker.py` (daily incremental scan into one SQLite database per target, metrics), `walker.py` (sent to the host: stats the directories it is sent, lists the changed ones and lstats the files of the others; Python 3.9, stdlib only), `query.py` (asks a database); config in `config/disk_tracker.toml`. See README.md, "Disk tracker" |
 | `backup/` | Backup image: `backup-loop.sh` (scheduler), `backup-once.sh`, `restore.sh`, vmbackup/vmrestore binaries |
 | `dev-startup.sh` | Local development with Docker |
 | `tools/` | Checking dashboards from the VM: `panel_data.py` (what each panel would draw, as text), `screenshot.sh` (PNG of a panel or dashboard). Not deployed; see README.md, "Checking a dashboard" |
@@ -97,7 +97,7 @@ closes.
 | Live database | `/local/gadget-monitor/vm` | One year retention; series caps (20k per hour, 50k per day). The backup refuses to copy anything if it grows past 4.5 GiB |
 | Grafana state | `/local/gadget-monitor/grafana` | small |
 | Backups | `/service/shire/gadget-monitor/backup/{latest,daily}` | 2 × the live database, so under 10 GB |
-| Disk tracker databases | `/service/shire/gadget-monitor/disk-tracker` (nothing on `/local`) | Per target, a query database rebuilt daily (about 125 bytes per directory) and the state scans work from (`.<name>.state.sqlite`, about 200 bytes per directory; deleting it makes the next scan list everything again). During a build the new query database is beside the old (README.md, "Disk tracker"). Outside the 10 GB budget (PLAN.md) |
+| Disk tracker databases | `/service/shire/gadget-monitor/disk-tracker` (nothing on `/local`) | Per target, one database, `<name>.sqlite`, updated in place by each scan (about 550 bytes per directory, file names included; deleting it makes the next scan list everything again). During a scan its WAL file beside it grows with what the scan changes: as big as the database during the first scan, small after (README.md, "Disk tracker"). Outside the 10 GB budget (PLAN.md) |
 
 Today the database is a few MB. Growth comes from the number of distinct
 series, not from depth of history (see README.md, "Adding a check"). The

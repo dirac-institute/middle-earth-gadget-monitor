@@ -589,73 +589,91 @@ hours it logs in with the collector's key and runs `disk_tracker/walker.py`
 on the host (sent over stdin, like the agent; `nice 19`, `ionice` best-effort
 7).
 
-**Scans are incremental.** The container keeps what the walker last saw in
-a state database, `.<name>.state.sqlite`, and is the only thing that reads
-or writes it. The walker is thin: the container sends it every directory it
-knows, as a path with the inode, ctime and mtime seen last time, and the
-walker's pool of threads (16 by default) `stat`s each one. An unchanged
-directory has gained, lost and renamed no entries, so the walker answers
-with an empty line and the container keeps its files from the state. A
-directory that changed, or is new, is listed and every entry in it lstatted
-(a large one in chunks of 2000 names, so it spreads over the pool); the
-answer is the files directly in it by owner, the hard-linked ones, and the
-names of its subdirectories. Subdirectories the state doesn't know go back
-to the walker as new. A directory that is no longer there takes its whole
-subtree out of the state. The first scan finds every directory new and
-lists everything.
+**One database per target**, `<name>.sqlite` in
+`/service/shire/gadget-monitor/disk-tracker` (a big tree's database doesn't
+fit on the VM's 16 GB `/local`), with one schema, updated in place. A scan
+is one transaction: the walker's answers are applied as they arrive, the
+totals are brought up to date at the end, and it commits. Until then
+readers see the last finished scan, and a scan that fails or is killed (by
+a deploy, say) leaves nothing behind. The database is in WAL mode: the
+thread that feeds the walker reads the directories as they were before the
+scan, from a second connection, while the scan changes them, and
+`query.py` can run during a scan.
 
-The answers are stored in `.<name>.walk.sqlite` as they arrive, then folded
-into the state in one transaction (it keeps a rollback journal, so a scan
-killed at any point leaves the state as it was). Then `.<name>.new.sqlite`
-is built from the state and renamed over `<name>.sqlite`, the database
-queries use, so a reader never sees a half-built one. Everything is on
-shire, in `/service/shire/gadget-monitor/disk-tracker` (a big tree's
-database doesn't fit on the VM's 16 GB `/local`). Expect about 200 bytes
-per directory for the state and 125 for the query database (measured on
-7.5 million directories: 0.94 GB built in 36 s, 0.9 GB of memory); the
-first scan also has a walk database as big as the state.
+**Scans are incremental.** The container sends the walker every directory
+it knows: its path, the inode, ctime and mtime seen last time, the names of
+the files in it, and a digest of what they added up to. The walker's pool
+of threads (16 by default) `stat`s each directory.
+- **Unchanged** (no entry created, removed or renamed): it isn't listed
+  again, but its files are lstatted by name, so a file that grew, shrank
+  or changed owner in place is seen. If they add up to the same digest,
+  the answer is an empty line and nothing is written.
+- **Changed or new:** it is listed and every entry lstatted (a large one
+  in chunks of 2000 names, so it spreads over the pool). Subdirectories
+  the database doesn't know go back to the walker as new.
+- **Gone:** its whole subtree is deleted.
 
-**What an incremental scan misses:** a file that grows, shrinks or is
-overwritten in place doesn't change its directory, so it keeps the size the
-last listing saw until something in that directory is created, removed or
-renamed. Using ctime as well as mtime catches the copies (`rsync -a`, `cp
--a`, `tar`) that set a directory's mtime back. On
-`/astro/store/shire/ecbellm` (76,000 directories, 3.8 million files) the
-first scan took 96 s and the next one 4 s.
+The answer for a directory is the files directly in it by owner, the
+hard-linked ones, and for a listing the names of its files and
+subdirectories. The first scan finds every directory new and lists
+everything. Using ctime as well as mtime catches the copies (`rsync -a`,
+`cp -a`, `tar`) that set a directory's mtime back.
+
+On `/astro/store/shire/ecbellm` (76,000 directories, 3.8 million files)
+the first scan took 196 s and the next one 35 s, lstatting every file
+(about 120,000 files a second; statting only the directories took 4 s).
+The database is about 550 bytes per directory, names of files included
+(ecbellm 41 MB, `stream_team` 133 MB for 236,000 directories): the path is
+the key in `dirs`, `usage` and `names`, so deep trees cost more.
 
 Ask it with `disk_tracker/query.py` in the container:
 
 ```bash
 Q="podman exec gadget-monitor-disk-tracker python3 /srv/disk_tracker/query.py"
-$Q info                                   # when the scan ran, how long, totals
-$Q du /astro/store/shire --depth 2        # biggest directories, two levels down
+$Q info                                   # when the last scan ran, how long, totals
+$Q du /astro/store/shire/ecbellm          # the total under a directory
+$Q du /astro/store/shire --depth 2        # and its subdirectories', two levels down
 $Q owners /astro/store/shire/ecbellm      # space by user under a directory
 $Q owners --groups                        # by user:group, whole tree
 $Q user ecbellm /astro/store/shire/aheinze   # one user's space there, by group
 ```
 
-Sizes are allocated space, as `du` counts it (`st_blocks`); `--apparent`
-gives file sizes instead. Any SQLite client can read the database too; open
-it read-only (`file:...?mode=ro&immutable=1`, since it is on NFS).
+Every total is of the whole tree under a directory. `du --depth N` prints
+the subdirectories' totals, biggest first, each followed by its own
+subdirectories down to depth N; under each directory broken down, a
+`(directly in ...)` line for the files in it makes the lines one level down
+add up to its total. Sizes are allocated space, as `du` counts it
+(`st_blocks`); `--apparent` gives file sizes instead. Any SQLite client on
+this VM can read the database too (open it with `?mode=ro`); not from
+another host, as WAL mode needs every reader on the same machine.
 
-**Schema.** Directories are numbered depth-first, so every subtree is one
-range of ids, `id` to `last`:
+**Schema.** Directories are keyed by their path under the root, with
+`\x01` for each `/`: the root is `''`, `a/b` is `'\x01a\x01b'`. In key
+order a directory comes right before everything under it, so a subtree is
+one key range, `key >= K AND key < K || '\x02'`, in every table keyed by
+directory. Names that aren't UTF-8 are written `\xNN`, a backslash `\\`.
 
 | Table | Rows | Holds |
 |---|---|---|
-| `dirs` | one per directory | `parent`, `last`, `name`, `uid`, `gid`, `ino`, `mtime`, `ctime`, `error` (e.g. `EACCES`), and totals for the whole subtree: `bytes`, `apparent_bytes`, `files`, `subdirs`, `unreadable` |
-| `usage` | one per directory and owner | `files`, `bytes`, `apparent_bytes` directly in that directory (plus the directory's own blocks), keyed `(dir, uid, gid)` |
-| `owners` | one per owner | `usage` summed over the whole tree |
+| `dirs` | one per directory | `ino`, `uid`, `gid`, `mtime`, `ctime` (ns), `error` (e.g. `EACCES`), the walker's `digest`, and totals for the whole subtree: `bytes`, `apparent_bytes`, `files`, `subdirs`, `unreadable` |
+| `names` | one per directory with files | the names of the files directly in it (zlib'd JSON), for the next scan |
+| `usage` | one per directory and owner | `files`, `bytes`, `apparent_bytes` directly in that directory (plus the directory's own blocks), keyed `(dir, uid, gid)`; files with several hard links are in `links` instead |
+| `links` | one per hard-linked file and directory | `ino`, owner and size; `counted = 1` on the copy that counts |
+| `direct` (view) | | `usage` plus the counted `links`: everything counted directly in a directory |
+| `owners` | one per owner | `direct` summed over the whole tree |
 | `users`, `groups` | | names, as the host resolves them |
-| `scan` | key/value | target, root, start and end times, walk, apply and build seconds, and what this scan's walk did: directories checked, listed and gone, files lstatted, listings that failed, stat errors |
+| `scan` | key/value | the last scan that finished: target, root, start and end times, walk and totals seconds, and what its walk did: directories checked, listed, restatted (unchanged, files lstatted), changed (restatted with a different digest) and gone, files lstatted, listings that failed, stat errors |
 
 The three questions it is built for:
-- **a directory's total:** its `dirs` row (find it by `parent` and `name`,
-  indexed);
+- **a directory's total:** its `dirs` row;
 - **an owner's total:** `owners`;
-- **an owner's total under a directory:** `SELECT uid, gid, sum(bytes) FROM
-  usage WHERE dir BETWEEN :id AND :last GROUP BY uid, gid`, one range scan
-  of the primary key.
+- **an owner's total under a directory:** `SELECT uid, gid, sum(bytes)
+  FROM direct WHERE dir >= :k AND dir < :k || char(2) GROUP BY uid, gid`,
+  one range scan of the primary keys of `usage` and `links`.
+
+`dirs` totals and `owners` are derived: at the end of each scan one pass
+over `dirs` and `usage` in key order recomputes them, and writes only the
+rows that changed.
 
 **What is counted.** Regular files and anything else that isn't a
 directory or symlink, plus each directory's own blocks. Symlinks are not
@@ -666,24 +684,20 @@ a subtree holding several links to the same data counts it once. The walker
 runs as the login user (`astro-gadgetmon` on shire, not root), so a
 directory it can't list is recorded with its error and its contents are
 missing from every total; `unreadable` on each `dirs` row says how many
-such directories a subtree has, and `query.py` prints it.
-
-**Why the query database is built whole.** Updating it in place would break
-the depth-first numbering that makes every subtree one id range. Building
-it from the state is one pass in path order, which the state is stored in:
-a few minutes for tens of millions of directories, against a walk of the
-whole tree that is at least as long.
+such directories a subtree has, and `query.py` prints it (#57).
 
 **Metrics**, per target (`target` label), pushed to VictoriaMetrics after
 each scan: `gadget_disk_tracker_scan_running`, `_scan_success`,
 `_last_success_timestamp_seconds`, `_scan_seconds`, `_walk_seconds`,
-`_dirs`, `_dirs_listed` (listed by this scan: changed or new), `_files`,
-`_bytes`, `_unreadable_dirs`, `_stat_errors`; the **Disk tracker** row of
-Gadget collector internals shows them. A failed scan is retried after an
-hour. A restart of the container (any deploy) kills a scan in progress,
-and the next one starts again right away from the state the last finished
-scan left; only the first scan of a target, which lists everything, is
-long enough for that to matter.
+`_dirs`, `_dirs_listed` (listed by this scan: changed or new),
+`_dirs_changed` (not listed, but files in them changed in place),
+`_files`, `_bytes`,
+`_unreadable_dirs`, `_stat_errors`; the **Disk tracker** row of Gadget
+collector internals shows them. A failed scan is retried after an hour. A
+restart of the container (any deploy) kills a scan in progress, and the
+next one starts again right away from the last finished scan; only the
+first scan of a target, which lists everything, is long enough for that to
+matter.
 
 ## Local development
 

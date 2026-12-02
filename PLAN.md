@@ -112,10 +112,11 @@ Where the build differs from the original plan:
   SSH (`conda/setup.sh`, its own Miniconda per location, conda-forge only).
   About 50 series.
 - **Added after the plan: disk tracker** (#53). A sixth container that,
-  once a day, scans `/astro/store/shire` on shire over SSH and builds a
+  once a day, scans `/astro/store/shire` on shire over SSH and keeps a
   SQLite database of space by directory and owner (README.md, "Disk
   tracker"). Scans are incremental: only directories whose inode, ctime or
-  mtime changed are listed again. It is not a probe and writes only a handful of
+  mtime changed are listed again; the files of the others are lstatted by
+  name. It is not a probe and writes only a handful of
   `gadget_disk_tracker_*` series. Its database lives only on shire, outside
   the 10 GB budget; see "Size budget".
 - **The VM reboot test has not been run.** It would end the session doing
@@ -387,13 +388,12 @@ A missing data point then always comes with a reason you can see.
   grafana.db, stays under 10 GB.
 - **The disk tracker's database is outside the budget.** It lives only on
   shire (`/service/shire/gadget-monitor/disk-tracker`), as the maintainer
-  decided on #56: it doesn't fit on the VM's `/local`. It is about 125 bytes
-  per directory scanned; for `/astro/store/shire` that may be several GB
-  (about 9% of its 353 million inodes are directories, if the first hour of
-  a scan is typical). Beside it is the state the incremental scans work
-  from (about 200 bytes per directory); during a build the old and new
-  query databases are there at once, and during the first scan a walk
-  database as big as the state.
+  decided on #56: it doesn't fit on the VM's `/local`. It is about 550
+  bytes per directory scanned, the names of its files included; for
+  `/astro/store/shire` (about 32 million directories, if 9% of its 353
+  million inodes are, as in the first hour of a scan) that is about 17 GB.
+  During a scan its WAL file grows with what the scan changes: as big as
+  the database during the first scan.
 - **Watchdog:** the backup container measures `/local/gadget-monitor/vm`
   before each run and **refuses to copy anything to shire** if the database
   is over 4.5 GB. It writes `gadget_storage_bytes{location}` and
