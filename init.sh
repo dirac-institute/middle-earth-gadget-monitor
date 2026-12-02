@@ -135,8 +135,9 @@ fi
 # ── Local state directories ────────────────────────────────────────────────
 echo
 echo "== Local state ($LOCAL_DIR) =="
-install -d -m 0750 -o "$SVC_UID" -g "$SVC_GID" "$LOCAL_DIR" "$LOCAL_DIR/vm" "$LOCAL_DIR/grafana"
-echo "  ok   $LOCAL_DIR/{vm,grafana} owned by $SVC_USER"
+install -d -m 0750 -o "$SVC_UID" -g "$SVC_GID" "$LOCAL_DIR" "$LOCAL_DIR/vm" "$LOCAL_DIR/grafana" \
+    "$LOCAL_DIR/vl" "$LOCAL_DIR/goaccess" "$LOCAL_DIR/goaccess/state" "$LOCAL_DIR/goaccess/reports"
+echo "  ok   $LOCAL_DIR/{vm,grafana,vl,goaccess} owned by $SVC_USER"
 
 # ── Shire: backups and secrets ─────────────────────────────────────────────
 echo
@@ -156,6 +157,17 @@ else
     echo "  added Grafana admin password: read it with"
     echo "         sudo -u $SVC_USER cat $PW_FILE"
 fi
+
+# Who may send logs and who may read the web reports (README.md, "Logs").
+# Empty files refuse everyone; tools/logs_ingest_user.sh adds senders.
+for f in logs-ingest.htpasswd logs-reports.htpasswd; do
+    if as_svc 60 test -e "$SHIRE_DIR/secrets/$f"; then
+        echo "  ok   $f present"
+    else
+        as_svc 60 sh -c 'umask 077; : > "$1"' _ "$SHIRE_DIR/secrets/$f"
+        echo "  added empty $f"
+    fi
+done
 
 if as_svc 60 test -r "$SSH_KEY"; then
     echo "  ok   SSH key $SSH_KEY readable by $SVC_USER"
