@@ -69,6 +69,7 @@ rebuild_one() {
     log "$svc: rebuilding"
     first=$(query "_time:${RETENTION_DAYS}d service:$svc $FILTER | stats min(_time) as first" | jq -r .first) \
         || { log "$svc: can't find its oldest record"; return 1; }
+    [[ "$first" == 2* ]] || { log "$svc: no records to rebuild from"; return 1; }
     rm -rf "$STATE/$svc/db" "$STATE/$svc/cursor"
     end=$(ts "-$LAG_S seconds")
     day=$(date -u -d "$first" +%Y-%m-%dT00:00:00Z)
