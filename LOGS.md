@@ -31,9 +31,12 @@ like `status:>=500` work too). Useful filters:
 
 ## Querying
 
-**Through the MCP server** (`gadget-monitor-mcp-logs`, `http://127.0.0.1:8081/mcp`,
-reachable only on this VM). `.mcp.json` registers it for Claude Code sessions
-started in a checkout of this repo, as `victorialogs`. Its tools only read:
+**Through the MCP server** (`gadget-monitor-mcp-logs`). On this VM it is at
+`http://127.0.0.1:8081/mcp`, and `.mcp.json` registers it for Claude Code
+sessions started in a checkout of this repo, as `victorialogs`. From
+anywhere else (claude.ai, ChatGPT, Claude Code on a laptop) it is at
+`https://gadget.astro.washington.edu/mcp/<token>`; `MCP.md` says how to get
+the token and connect. Its tools only read:
 `query` runs LogsQL, `hits`, `stats_query` and `stats_query_range` count,
 `field_values` and `streams` list values. Most take `start` and `end`
 (RFC 3339).
@@ -64,6 +67,35 @@ name:
 | Did a connectivity check arrive (C11) | `_time:15m service:<s> source:test` |
 
 LogsQL reference: <https://docs.victoriametrics.com/victorialogs/logsql/>.
+
+## Where Apache logs are kept
+
+Every place a service's Apache log lines, or anything made from them, stay
+on disk. Raw lines build up in two places only: the service VM's own log
+files (30 days) and VictoriaLogs on this VM (365 days, 6 GiB).
+
+**On each service VM** (the logship plan, #62; the contract doesn't fix
+these, so check the service repo for the current values):
+
+| What | Where | Holds | Bounded by |
+|---|---|---|---|
+| Apache's own log files, the record of truth | `/var/log/<service account>/apache/{access,error}.YYYY-MM-DD.log` (`LOG_DIR`), one pair per UTC day | Raw lines, unparsed, real client IPs | logship deletes files older than `LOGSHIP_KEEP_DAYS` (30) |
+| logship's disk buffer | `LOGSHIP_STATE_DIR` (`/var/lib/logship` in the container) | Parsed records not yet accepted by this VM, plus Vector's read positions | 1 GiB; fills only while this VM is unreachable, then blocks |
+| Backfill rejects and scratch copies | wherever the operator ran the backfill | Legacy lines that failed to parse, and the copied legacy files | By hand |
+
+**On this VM** (this repo):
+
+| What | Where | Holds | Bounded by |
+|---|---|---|---|
+| VictoriaLogs | `/local/gadget-monitor/vl` | Every record: the raw line (`_msg`) and its parsed fields, client IPs included | 365 days, or 6 GiB, whichever comes first (oldest days dropped). Not backed up |
+| GoAccess state and reports | `/local/gadget-monitor/goaccess/{state,reports}` | Aggregates per service (counts by path, status, day, browser...), IPs anonymized to /24. No raw lines | Rebuilt from VictoriaLogs every night, so it covers what VictoriaLogs holds; a few MB per service |
+| front's request log | the systemd journal (podman's `journald` log driver), `podman logs gadget-monitor-front` | One line per request to this VM: ingest POSTs (service name, status, size), report and Grafana requests. Not the log records themselves | journald's own limits, shared with the rest of the system |
+| The VM's reverse proxy (not in this repo) | `/var/log/httpd/access_log*`, root only | One line per request through `https://gadget.astro.washington.edu/`, real client IPs. Not the records in the bodies | logrotate: weekly, 4 weeks kept (about 30-60 MB a week now) |
+
+Nothing else keeps them: Grafana and the MCP server query VictoriaLogs and
+store no results, and ingestion has no spool on this side (a request is
+either stored or refused). What an AI assistant connected through the MCP
+server reads ends up in that service's chat history, outside this VM.
 
 ## Interface contract v1
 
