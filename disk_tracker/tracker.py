@@ -67,7 +67,7 @@ WALKER = SRV / "disk_tracker" / "walker.py"
 SHIRE = SRV / "shire"
 KEY_SRC = Path("/run/secrets/ssh-key")
 KEY_COPY = Path("/dev/shm/gadget-ssh-key")
-WALKER_KEY = Path("/run/secrets/walker-key")
+WALKER_KEY = Path("/run/secrets/gadget/disk-walker-key")
 SERVER_PORT = 9120
 VM_URL = os.environ["GADGET_VM_URL"]
 
