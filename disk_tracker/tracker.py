@@ -572,8 +572,11 @@ def last_started(t):
         db = sqlite3.connect(f"file:{db_path(t)}?mode=ro", uri=True)
         try:
             scan = dict(db.execute("SELECT key, value FROM scan"))
-            if db.execute("SELECT 1 FROM progress").fetchone():
-                return 0
+            try:
+                if db.execute("SELECT 1 FROM progress").fetchone():
+                    return 0
+            except sqlite3.OperationalError:
+                pass  # a database from before scans were done in parts
         finally:
             db.close()
     except Exception:
