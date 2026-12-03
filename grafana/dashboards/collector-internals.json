@@ -229,7 +229,7 @@
       "id": 4,
       "type": "stat",
       "title": "Last backup",
-      "description": "Age of the newest complete backup on /service/shire. Hourly should stay under ~1h; daily under ~1d.",
+      "description": "Age of the newest complete backup on /service/shire. Hourly (metrics) and logs (VictoriaLogs, also hourly) should stay under ~1h; daily under ~1d. A logs backup refused for size shows as gadget_backup_vl_last_result{result=\"refused_oversize\"}.",
       "datasource": {
         "type": "prometheus",
         "uid": "victoriametrics"
@@ -260,6 +260,17 @@
           "expr": "time() - max(gadget_backup_last_success_timestamp_seconds{kind=\"daily\"})",
           "legendFormat": "daily",
           "refId": "B",
+          "range": false,
+          "instant": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "expr": "time() - max(gadget_backup_last_success_timestamp_seconds{kind=\"vl\"})",
+          "legendFormat": "logs",
+          "refId": "C",
           "range": false,
           "instant": true
         }
@@ -309,7 +320,7 @@
       "id": 5,
       "type": "stat",
       "title": "Storage",
-      "description": "Local database (limit 4.5 GiB; backups refuse above it) and total backup size on shire (hard budget 10 GB). 'Gadget metrics storage' has the trend.",
+      "description": "Local database (limit 4.5 GiB; backups refuse above it) and total backup size on shire, metrics and logs (hard budget 10 GB). 'Gadget metrics storage' has the trend.",
       "datasource": {
         "type": "prometheus",
         "uid": "victoriametrics"

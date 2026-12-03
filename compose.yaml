@@ -183,6 +183,8 @@ services:
     command: ["/usr/local/bin/backup-loop.sh"]
     environment:
       GADGET_VM_URL: http://victoriametrics:8428
+      # Snapshots for the logs backup (backup-once.sh, backup_vl).
+      GADGET_VL_URL: http://victorialogs:9428
     volumes:
       - "${GADGET_LOCAL_DIR}:/data:z"
       - "${GADGET_SHIRE_DIR}/backup:/shire"

@@ -261,7 +261,7 @@ if [ -e "$LOCAL_DIR/.seeded" ]; then
     if [ "$FRESH" -eq 1 ] || [ "$RESTORE_FROM" != latest ]; then
         warn "--fresh/--restore-from ignored: local state is already seeded"
     fi
-elif ! is_empty "$LOCAL_DIR/vm" || ! is_empty "$LOCAL_DIR/grafana"; then
+elif ! is_empty "$LOCAL_DIR/vm" || ! is_empty "$LOCAL_DIR/grafana" || ! is_empty "$LOCAL_DIR/vl"; then
     fatal "$LOCAL_DIR has data but no .seeded marker. Inspect it, then move it aside and re-run."
 else
     SRC="$SHIRE_DIR/backup/$RESTORE_FROM"
