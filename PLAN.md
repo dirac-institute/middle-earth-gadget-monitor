@@ -111,7 +111,16 @@ Where the build differs from the original plan:
   times the NFS servers, not local memory. `init.sh` builds the environments over
   SSH (`conda/setup.sh`, its own Miniconda per location, conda-forge only).
   About 50 series.
-- **Added after the plan: disk tracker** (#53). A sixth container that,
+- **Added after the plan: web server logs** (#61). The service VMs send
+  their Apache logs over HTTPS to a front door (httpd) that now owns
+  `127.0.0.1:8080`, into VictoriaLogs; GoAccess builds a report per service,
+  Grafana has a Logs organization for raw records, and an MCP server lets
+  agents query them. The contract with the service VMs is in `LOGS.md`.
+  VictoriaLogs lives on `/local` (365 days, capped at 6 GiB) and is **not
+  backed up**: the shire budget below is spent on the metrics, and the service
+  VMs keep 30 days of raw files. Its health is about 4 series per service
+  plus 8.
+- **Added after the plan: disk tracker** (#53). A container that,
   once a day, scans `/astro/store/shire` on shire over SSH and keeps a
   SQLite database of space by directory and owner (README.md, "Disk
   tracker"). Scans are incremental: only directories whose inode, ctime or
@@ -363,6 +372,8 @@ A missing data point then always comes with a reason you can see.
 ```
 /local/gadget-monitor/                 local XFS, owned by astro-gadget
   vm/                                  VictoriaMetrics -storageDataPath
+  vl/                                  VictoriaLogs -storageDataPath (not backed up)
+  goaccess/state/, goaccess/reports/   GoAccess databases and HTML reports
   grafana/                             grafana.db
   .seeded                              written by restore or by --fresh
 
@@ -372,6 +383,9 @@ A missing data point then always comes with a reason you can see.
   backup/latest/BACKUP_COMPLETE        timestamp, written last
   backup/daily/...                     same layout, refreshed from latest once a day
   secrets/grafana-admin-password       0600
+  secrets/logs-ingest.htpasswd         0600, one bcrypt entry per service VM
+  secrets/logs-reports-password        0600, plaintext, user "reports" on /reports/
+  secrets/logs-mcp-token               0600, plaintext hex, the logs MCP server (MCP.md)
 ```
 
 ### Size budget (10 GB hard limit on shire)
