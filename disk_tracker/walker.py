@@ -1,9 +1,13 @@
 r"""disk-tracker remote walker.
 
-Runs on the target for one scan, started like the collector's agent: a tiny
-bootstrap reads this file's source from stdin, so nothing is installed on the
-target. The first line after the source is the job, as JSON:
-{"root": "/astro/store/shire", "threads": 16}.
+Runs on the target for one part of a scan, started one of two ways: like the
+collector's agent, over SSH, where a tiny bootstrap reads this file's source
+from stdin, so nothing is installed on the target; or by the walker server
+(server/server.py), which runs a copy built into its image, as root with
+only CAP_DAC_READ_SEARCH, so it can list directories the SSH login can't.
+Either way stdin and stdout carry the same lines. The first line (after the
+source, over SSH) is the job, as JSON:
+{"root": "/astro/store/shire", "threads": 32}.
 
 The tracker decides what to look at; the walker only looks. Every further
 line on stdin is one directory, as a JSON list:
@@ -60,6 +64,11 @@ import sys
 import threading
 import time
 
+# The line protocol below. The server announces it, and the tracker refuses a
+# server whose walker speaks another (the copy on the host is updated by
+# hand, the tracker by a deploy).
+PROTOCOL = 1
+
 # Die on the first write after the SSH session is gone (the container was
 # restarted, say). Python ignores SIGPIPE by default, and the BrokenPipeError
 # would only end the thread that hit it, leaving the walker behind on the host.
@@ -67,7 +76,15 @@ signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 
 stdin = sys.stdin.buffer
 job = json.loads(stdin.readline())
-ROOT = os.fsencode(job["root"].rstrip("/") or "/")
+ROOT = os.fsencode(os.path.normpath(job["root"]))  # no "..", for the check below
+# The server says which trees it may be asked about; over SSH, the login's
+# own permissions are the limit.
+ALLOWED = os.environ.get("GADGET_WALKER_ROOTS")
+if ALLOWED is not None and not any(
+        ROOT == os.fsencode(r.rstrip("/")) or ROOT.startswith(os.fsencode(r.rstrip("/")) + b"/")
+        for r in ALLOWED.split(":") if r):
+    sys.stderr.write("walker: %s is not under %s\n" % (job["root"], ALLOWED))
+    sys.exit(2)
 THREADS = int(job.get("threads", 16))
 CHUNK = 2000  # names per lstat task, so one huge directory spreads over the pool
 # Directories read from stdin but not answered yet: the tracker can send

@@ -1,0 +1,42 @@
+# The disk tracker's walker server, for the file server itself (shire), run
+# as root from a checkout of this repository:
+#
+#   cd disk_tracker/server && podman compose up -d --build
+#
+# Root, but with every capability dropped except CAP_DAC_READ_SEARCH: it can
+# list any directory and lstat any file under the tree, which is mounted
+# read-only, and nothing else. The tracker on the gadget VM connects to
+# port 9120 with a key both sides read from the same file (README.md, "Disk
+# tracker", "Walker server").
+name: gadget-disk-walker
+
+services:
+  walker:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    image: localhost/gadget-disk-walker:latest
+    container_name: gadget-disk-walker
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [DAC_READ_SEARCH]
+    read_only: true
+    security_opt:
+      - no-new-privileges
+      # The tree is far too big to relabel for SELinux.
+      - label=disable
+    environment:
+      GADGET_WALKER_ROOTS: /astro/store/shire
+    ports:
+      - "9120:9120"
+    volumes:
+      # Same path inside, so the tracker's paths need no translating.
+      - /astro/store/shire:/astro/store/shire:ro
+      # astro-gadget's, mode 600: the capability lets root read it.
+      - /astro/store/shire/@Service/gadget/data/gadget-monitor/secrets/disk-walker-key:/run/secrets/walker-key:ro
+      # Names of users and groups, as the host resolves them.
+      - /etc/passwd:/etc/passwd:ro
+      - /etc/group:/etc/group:ro
+      - /etc/nsswitch.conf:/etc/nsswitch.conf:ro
+      - /var/lib/sss/pipes:/var/lib/sss/pipes:ro
+    restart: always

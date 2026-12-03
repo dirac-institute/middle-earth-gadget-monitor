@@ -41,11 +41,15 @@ VictoriaMetrics as gadget_disk_tracker_*.
 """
 
 import fcntl
+import hashlib
+import hmac
 import json
 import logging
 import os
 import queue
+import re
 import shlex
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -63,6 +67,8 @@ WALKER = SRV / "disk_tracker" / "walker.py"
 SHIRE = SRV / "shire"
 KEY_SRC = Path("/run/secrets/ssh-key")
 KEY_COPY = Path("/dev/shm/gadget-ssh-key")
+WALKER_KEY = Path("/run/secrets/walker-key")
+SERVER_PORT = 9120
 VM_URL = os.environ["GADGET_VM_URL"]
 
 QUERY = SRV / "disk_tracker" / "query.py"
@@ -184,6 +190,77 @@ def ssh_cmd(t):
             f"{t['user']}@{t['address']}", REMOTE_CMD]
 
 
+class Walker:
+    """A walker for one part of a scan: its stdin (write job lines, close at
+    the end) and stdout (its answers). Over SSH as the target's user (`via =
+    "ssh"`, the default), sent its source each time; or a walker server on
+    the host (`via = "server"`, server/server.py), which runs its own copy as
+    root and so can list private directories (#57)."""
+
+    def __init__(self, t):
+        job = json.dumps({"root": t["root"], "threads": t.get("threads", THREADS)}).encode() + b"\n"
+        self.via = t.get("via", "ssh")
+        if self.via == "ssh":
+            src = WALKER.read_bytes()
+            self.proc = subprocess.Popen(ssh_cmd(t), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            self.stdin, self.stdout = self.proc.stdin, self.proc.stdout
+            self.stdin.write(f"{len(src)}\n".encode() + src + job)
+        elif self.via == "server":
+            host, port = t.get("server", f"{t['address']}:{SERVER_PORT}").rsplit(":", 1)
+            self.sock = socket.create_connection((host, int(port)), timeout=30)
+            self.stdout = self.sock.makefile("rb")
+            greeting = self.stdout.readline(200).decode("ascii", "replace").split()
+            ours = int(re.search(r"^PROTOCOL = (\d+)$", WALKER.read_text(), re.M).group(1))
+            if len(greeting) != 3 or greeting[0] != "gadget-disk-walker":
+                self.kill()
+                raise ScanFailed(f"{host}:{port} is not a walker server: {' '.join(greeting)[:80]!r}")
+            if int(greeting[1]) != ours:
+                self.kill()
+                raise ScanFailed(f"the walker server on {host} speaks protocol {greeting[1]}, "
+                                 f"this tracker {ours}: rebuild it from this version")
+            mac = hmac.new(bytes.fromhex(WALKER_KEY.read_text().strip()), greeting[2].encode(),
+                           hashlib.sha256).hexdigest()
+            self.sock.sendall(mac.encode() + b"\n" + job)
+            self.sock.settimeout(None)
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            self.stdin = SocketWriter(self.sock)
+        else:
+            raise ScanFailed(f"via = {self.via!r}: should be 'ssh' or 'server'")
+
+    def wait(self):
+        """The walker's exit code; over a server, which doesn't say, 0 once
+        the connection has closed."""
+        if self.via == "ssh":
+            return self.proc.wait()
+        self.kill()
+        return 0
+
+    def kill(self):
+        if self.via == "ssh":
+            if self.proc.poll() is None:
+                self.proc.kill()
+                self.proc.wait()
+        else:
+            self.sock.close()
+
+
+class SocketWriter:
+    """The writing half of a connection, as a pipe: close() sends EOF."""
+
+    def __init__(self, sock):
+        self.sock, self.f = sock, sock.makefile("wb")
+
+    def write(self, b):
+        self.f.write(b)
+
+    def flush(self):
+        self.f.flush()
+
+    def close(self):
+        self.f.flush()
+        self.sock.shutdown(socket.SHUT_WR)
+
+
 def open_db(t):
     """The target's database, started over if it was of another host or
     directory."""
@@ -217,7 +294,10 @@ def send(reader, pipe, new, where, args):
 
     try:
         for key, i, c, m, x, names in reader.execute(
-                "SELECT key, ino, ctime, mtime, digest, names FROM dirs LEFT JOIN names USING (key) "
+                # A directory that couldn't be listed is tried again every
+                # scan, as if new: it may be readable now (the walker server).
+                "SELECT key, iif(error IS NULL, ino, NULL), ctime, mtime, digest, names "
+                "FROM dirs LEFT JOIN names USING (key) "
                 f"WHERE {where} ORDER BY key", args):
             names = zlib.decompress(names).decode() if names else "[]"
             put(json.dumps([path_of(key), i, c, m, x], separators=(",", ":"))[:-1] + "," + names + "]")
@@ -231,7 +311,7 @@ def send(reader, pipe, new, where, args):
                 break
             put(json.dumps(item))
         pipe.close()
-    except (BrokenPipeError, ValueError):
+    except (ConnectionError, ValueError):
         pass  # the walker died, or walk() gave up; walk() reports it
     finally:
         reader.execute("COMMIT")
@@ -309,10 +389,13 @@ def walk(t, db, unit, answered):
         new.put([""])
         expected = 1
 
-    src = WALKER.read_bytes()
-    job = json.dumps({"root": t["root"], "threads": t.get("threads", THREADS)})
-    proc = subprocess.Popen(ssh_cmd(t), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    proc.stdin.write(f"{len(src)}\n".encode() + src + job.encode() + b"\n")
+    try:
+        proc = Walker(t)
+    except (OSError, ValueError, ScanFailed) as e:
+        reader.close()
+        if isinstance(e, ScanFailed):
+            raise
+        raise ScanFailed(f"cannot start the walker (via {t.get('via', 'ssh')}): {e}") from e
     sender = threading.Thread(target=send, args=(reader, proc.stdin, new, where, args), daemon=True)
     sender.start()
     end, replies, changed, last_log = None, 0, 0, time.monotonic()
@@ -339,15 +422,15 @@ def walk(t, db, unit, answered):
                 last_log = time.monotonic()
         rc = proc.wait()
     finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
+        proc.kill()
         new.put(None)
         sender.join()
     if rc != 0 or end is None or replies != expected:
         raise ScanFailed(f"walker exited with {rc}, {replies} of {expected} directories of "
                          f"/{path_of(unit or '')} answered"
-                         + ("" if end else ", without its end line"))
+                         + ("" if end else ", without its end line")
+                         + ("; see the walker server's log (a wrong key?)"
+                            if proc.via == "server" and not replies else ""))
     return end
 
 

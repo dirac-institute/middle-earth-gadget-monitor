@@ -6,8 +6,12 @@
 # Mount points under `root` are not crossed. Optional: `threads` (parallel
 # lstat calls on the host, default 32) and `interval_hours` (default 24).
 #
-# The scan runs as `user`, so directories that user can't list are recorded
-# with their error and their contents aren't counted.
+# How the walker runs on the host, `via`:
+#   "ssh" (the default): over SSH as `user`, so directories that user can't
+#       list are recorded with their error and their contents aren't counted;
+#   "server": through the walker server on the host (disk_tracker/server/,
+#       run by root there), which can list everything. `server` is its
+#       host:port, default `address`:9120. README.md, "Walker server".
 
 [[target]]
 name = "shire"

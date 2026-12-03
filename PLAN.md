@@ -131,6 +131,9 @@ Where the build differs from the original plan:
   the 10 GB budget; see "Size budget". It is readable from any host that
   mounts shire, with the `query.py` copied beside it, which opens it
   immutable (no WAL, no locks over NFS).
+  Private directories need the walker server (#57): the same walker, run by
+  root on shire with only `CAP_DAC_READ_SEARCH`, reached over TCP with a
+  shared key instead of SSH. Per target, and waiting on IT to install it.
 - **The VM reboot test has not been run.** It would end the session doing
   the build. `kill -9` of a container was verified to restart it.
 
