@@ -53,17 +53,17 @@ def find_db():
 def open_db(path):
     """Open the database immutable: SQLite ignores the WAL and takes no
     locks, which suits a file on NFS read from other hosts. What it reads is
-    the database file as the tracker's last checkpoint left it: the last
-    scan that finished. A scan in progress changes only the WAL, until it
-    finishes and checkpoints (see stat_of)."""
+    the database file as the tracker's last checkpoint left it. A scan is
+    checkpointed in parts, one directory under the root at a time (see
+    stat_of and in_progress)."""
     uri = "file:" + urllib.parse.quote(os.path.abspath(path)) + "?immutable=1"
     return sqlite3.connect(uri, uri=True)
 
 
 def stat_of(path):
-    """What changes when the tracker checkpoints a finished scan into the
+    """What changes when the tracker checkpoints part of a scan into the
     database file. If it changes while a query reads, the query may have read
-    some pages from each scan."""
+    some pages from before and some from after."""
     st = os.stat(path)
     return st.st_mtime_ns, st.st_size
 
@@ -99,8 +99,23 @@ def names(db):
     return (lambda u: users.get(u, str(u))), (lambda g: groups.get(g, str(g)))
 
 
+def in_progress(db):
+    """(when the scan under way started, the directories under the root it
+    has still to do), or None."""
+    try:
+        started = db.execute("SELECT value FROM progress WHERE key = 'started'").fetchone()
+        if started is None:
+            return None
+        todo = [full_path(db, k) for k, in db.execute("SELECT key FROM pending ORDER BY key")]
+    except sqlite3.OperationalError:  # a database from before scans were done in parts
+        return None
+    return started[0], todo
+
+
 def cmd_info(db, args):
     scan = dict(db.execute("SELECT key, value FROM scan"))
+    if "finished" not in scan:
+        print("no scan has finished yet")
     for k, v in scan.items():
         if k in ("started", "finished"):
             v = time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(v))
@@ -108,6 +123,14 @@ def cmd_info(db, args):
     nbytes, files, dirs, unreadable = db.execute(
         "SELECT bytes, files, subdirs, unreadable FROM dirs WHERE key = ''").fetchone()
     print(f"{'total':18} {human(nbytes)} in {files} files, {dirs} directories ({unreadable} unreadable)")
+    progress = in_progress(db)
+    if progress:
+        started, todo = progress
+        print(f"\na scan started {time.strftime('%Y-%m-%d %H:%M:%S %Z', time.localtime(started))} "
+              f"is under way, {len(todo)} directories under the root to go: their totals (and so the "
+              "root's, and owners) are the last finished scan's, or missing if there was none.")
+        for p in todo:
+            print(f"  {p}")
 
 
 def children(db, key, col):
@@ -225,10 +248,13 @@ def main():
     except sqlite3.DatabaseError as e:
         if stat_of(path) == before:
             raise
-        sys.exit(f"{e}: a scan finished and was written to {path} while this ran; run it again")
+        sys.exit(f"{e}: the tracker wrote to {path} while this ran; run it again")
     if stat_of(path) != before:
-        print(f"a scan finished and was written to {path} while this ran, so these numbers "
-              "may mix two scans; run it again", file=sys.stderr)
+        print(f"the tracker wrote to {path} while this ran, so these numbers "
+              "may mix before and after; run it again", file=sys.stderr)
+    elif args.cmd != "info" and in_progress(db):
+        print("a scan is under way: some totals are from the last one ('info' says which)",
+              file=sys.stderr)
     print(f"({time.monotonic() - t0:.2f}s)", file=sys.stderr)
 
 

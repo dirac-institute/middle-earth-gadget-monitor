@@ -4,7 +4,7 @@
 # over SSH with the collector's key. `name` names the database
 # (<name>.sqlite) and the `target` label on gadget_disk_tracker_* metrics.
 # Mount points under `root` are not crossed. Optional: `threads` (parallel
-# lstat calls on the host, default 16) and `interval_hours` (default 24).
+# lstat calls on the host, default 32) and `interval_hours` (default 24).
 #
 # The scan runs as `user`, so directories that user can't list are recorded
 # with their error and their contents aren't counted.

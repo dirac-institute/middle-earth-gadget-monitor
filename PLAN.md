@@ -125,7 +125,8 @@ Where the build differs from the original plan:
   SQLite database of space by directory and owner (README.md, "Disk
   tracker"). Scans are incremental: only directories whose inode, ctime or
   mtime changed are listed again; the files of the others are lstatted by
-  name. It is not a probe and writes only a handful of
+  name. A scan commits each directory under the root as it finishes it,
+  so a restart loses only that one. It is not a probe and writes only a handful of
   `gadget_disk_tracker_*` series. Its database lives only on shire, outside
   the 10 GB budget; see "Size budget". It is readable from any host that
   mounts shire, with the `query.py` copied beside it, which opens it

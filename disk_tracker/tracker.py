@@ -9,19 +9,23 @@ database, <name>.sqlite, that answers in well under a second:
   - how much each user/group owns (owners, a small table);
   - how much each user/group owns under a directory (usage, one key range).
 
-One database, one schema, updated in place. A scan is one transaction: the
-walker's answers are applied as they arrive, the totals are brought up to
-date at the end, it commits, and the WAL is checkpointed into the database
-file. The database is in WAL mode, so the thread that feeds the walker reads
-the directories, from a second connection, as they were before the scan,
-while the scan changes them. A scan that fails or is killed leaves nothing
-behind.
+One database, one schema, updated in place. A scan is done in parts, one
+transaction each: first the root directory alone, then each directory
+directly under it with everything below (a "unit"), then the totals of the
+whole tree. A part's answers are applied as they arrive; it commits, and the
+WAL is checkpointed into the database file. The parts still to do are kept
+in the database (pending), so a scan that fails or is killed (a deploy)
+loses only the unit it was in, and the next start carries on from there: a
+first scan of shire takes days. The database is in WAL mode, so the thread
+that feeds the walker reads the directories, from a second connection, as
+they were before the part, while the part changes them.
 
 The database file is meant to be read from any host that mounts shire, with
 query.py, which is copied next to it at startup. Those readers open it
 immutable: they ignore the WAL and take no locks (NFS), so they see the
-database file as the last checkpoint left it, that is the last finished
-scan. The file is 664, so they can't write to it.
+database file as the last checkpoint left it: while a scan runs, the units
+it has finished are new and the others as the last scan left them. The file
+is 664, so they can't write to it.
 
 Scans are incremental. The walker is sent every known directory with its
 inode, ctime and mtime, the names of its files, and a digest of what they
@@ -36,6 +40,7 @@ tree's database doesn't fit on the VM's /local. Each scan's outcome goes to
 VictoriaMetrics as gadget_disk_tracker_*.
 """
 
+import fcntl
 import json
 import logging
 import os
@@ -64,6 +69,7 @@ QUERY = SRV / "disk_tracker" / "query.py"
 RETRY_S = 3600          # after a failed scan
 TICK_S = 300            # how often the loop looks for a due scan
 PROGRESS_S = 300        # how often a running scan pushes its elapsed time
+THREADS = 32            # the walker's parallel lstat calls, unless the target says
 SEP = "\x01"            # "/" in keys: sorts before any name byte
 END = "\x02"            # a subtree is the keys from k up to (not including) k + END
 BATCH = 10_000
@@ -129,8 +135,14 @@ CREATE TABLE IF NOT EXISTS owners (
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS users (uid INTEGER PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS groups (gid INTEGER PRIMARY KEY, name TEXT NOT NULL);
--- The last scan that finished: target, root, times, counts.
+-- The last scan that finished: target, root, times, counts. address and
+-- root are written when a scan starts, so a database of a first scan that
+-- hasn't finished says what it is of.
 CREATE TABLE IF NOT EXISTS scan (key TEXT PRIMARY KEY, value) WITHOUT ROWID;
+-- The scan in progress, if any: when it started and its counts so far
+-- (key/value), and the units it has still to walk.
+CREATE TABLE IF NOT EXISTS progress (key TEXT PRIMARY KEY, value) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS pending (key TEXT PRIMARY KEY) WITHOUT ROWID;
 """
 
 log = logging.getLogger("disk-tracker")
@@ -193,18 +205,20 @@ def open_db(t):
             Path(f"{path}{suffix}").unlink(missing_ok=True)
 
 
-def send(reader, pipe, new):
-    """Feed the walker every known directory, in key order, then the new ones
-    the replies turn up (newest first, which keeps the queue short) until
-    walk() puts None. Runs in its own thread, so walk() can read replies.
-    reader is a read transaction opened before the scan changed anything."""
+def send(reader, pipe, new, where, args):
+    """Feed the walker every known directory of the part (`where`), in key
+    order, then the new ones the replies turn up (newest first, which keeps
+    the queue short) until walk() puts None. Runs in its own thread, so
+    walk() can read replies. reader is a read transaction opened before the
+    part changed anything."""
 
     def put(line):
         pipe.write(line.encode() + b"\n")
 
     try:
         for key, i, c, m, x, names in reader.execute(
-                "SELECT key, ino, ctime, mtime, digest, names FROM dirs LEFT JOIN names USING (key)"):
+                "SELECT key, ino, ctime, mtime, digest, names FROM dirs LEFT JOIN names USING (key) "
+                f"WHERE {where} ORDER BY key", args):
             names = zlib.decompress(names).decode() if names else "[]"
             put(json.dumps([path_of(key), i, c, m, x], separators=(",", ":"))[:-1] + "," + names + "]")
             while not new.empty():
@@ -270,25 +284,36 @@ def apply(t, db, rec, new):
     return added
 
 
-def walk(t, db):
-    """Run the walker over every known directory and apply its answers to db,
-    inside the scan's transaction, as they arrive."""
+def walk(t, db, unit, answered):
+    """Open a transaction and run the walker over one part of the scan: the
+    root alone (unit None), or a unit, the subtree under the directory with
+    key `unit`. Its answers are applied to db as they arrive; the caller
+    commits. answered[0] counts the answers, for the progress metric. A new
+    directory has a dirs row with no inode (a unit found by the root's
+    listing, say), which never matches, so the walker lists it."""
+    if unit is None:
+        where, args = "key = ''", ()
+    else:
+        where, args = "key >= ? AND key < ?", (unit, unit + END)
     reader = sqlite3.connect(f"file:{db_path(t)}?mode=ro", uri=True,
                              isolation_level=None, check_same_thread=False)
     reader.execute("BEGIN")
-    expected = reader.execute("SELECT count(*) FROM dirs").fetchone()[0]  # the snapshot starts here
+    expected = reader.execute(f"SELECT count(*) FROM dirs WHERE {where}", args).fetchone()[0]  # the snapshot starts here
     db.execute("BEGIN IMMEDIATE")
     new = queue.LifoQueue()
-    if not expected:
+    # The root's subdirectories are units of their own, walked later: what its
+    # listing turns up goes nowhere.
+    found = new if unit is not None else queue.Queue()
+    if not expected and unit is None:
         db.execute("INSERT INTO dirs (key) VALUES ('')")
         new.put([""])
         expected = 1
 
     src = WALKER.read_bytes()
-    job = json.dumps({"root": t["root"], "threads": t.get("threads", 16)})
+    job = json.dumps({"root": t["root"], "threads": t.get("threads", THREADS)})
     proc = subprocess.Popen(ssh_cmd(t), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     proc.stdin.write(f"{len(src)}\n".encode() + src + job.encode() + b"\n")
-    sender = threading.Thread(target=send, args=(reader, proc.stdin, new), daemon=True)
+    sender = threading.Thread(target=send, args=(reader, proc.stdin, new, where, args), daemon=True)
     sender.start()
     end, replies, changed, last_log = None, 0, 0, time.monotonic()
     try:
@@ -302,12 +327,15 @@ def walk(t, db):
                     continue
                 replies += 1
                 changed += 1
-                expected += apply(t, db, rec, new)
+                added = apply(t, db, rec, found)
+                if found is new:
+                    expected += added
+            answered[0] += 1
             if replies == expected:
                 new.put(None)  # every answer is in: let the walker finish
             if time.monotonic() - last_log > 600:
-                log.info("%s: %d of %d directories answered, %d changed",
-                         t["name"], replies, expected, changed)
+                log.info("%s: %s: %d of %d directories answered, %d changed",
+                         t["name"], "/" + path_of(unit or ""), replies, expected, changed)
                 last_log = time.monotonic()
         rc = proc.wait()
     finally:
@@ -317,37 +345,51 @@ def walk(t, db):
         new.put(None)
         sender.join()
     if rc != 0 or end is None or replies != expected:
-        raise ScanFailed(f"walker exited with {rc}, {replies} of {expected} directories answered"
+        raise ScanFailed(f"walker exited with {rc}, {replies} of {expected} directories of "
+                         f"/{path_of(unit or '')} answered"
                          + ("" if end else ", without its end line"))
     return end
 
 
-def in_order(db, sql, chunk=BATCH):
-    """The rows of `SELECT key, ... FROM dirs`, in key order, read a chunk at
-    a time so the caller can update dirs between them."""
-    last = None
+def in_order(db, sql, lo="", hi=None, chunk=BATCH):
+    """The rows of `SELECT key, ... FROM dirs` with lo <= key < hi, in key
+    order, read a chunk at a time so the caller can update dirs between them."""
+    cond, args = "key >= ?", [lo]
+    if hi is not None:
+        cond, args = cond + " AND key < ?", args + [hi]
     while True:
-        rows = db.execute(f"{sql} WHERE key > ? ORDER BY key LIMIT {chunk}" if last is not None
-                          else f"{sql} ORDER BY key LIMIT {chunk}", () if last is None else (last,)).fetchall()
+        rows = db.execute(f"{sql} WHERE {cond} ORDER BY key LIMIT {chunk}", args).fetchall()
         if not rows:
             return
         yield from rows
-        last = rows[-1][0]
+        args[0] = rows[-1][0]
+        cond = cond.replace("key >= ?", "key > ?")
 
 
-def totals(db):
+def totals(db, unit=None):
     """Bring the derived data up to date with what the walk changed: which
     copy of each hard-linked file is counted, every directory's subtree
     totals, and owners. One pass over dirs and usage, both in key order; a
     stack of the open directories collects each one's subtree as the keys
-    move past it. Only rows whose totals changed are written."""
+    move past it. Only rows whose totals changed are written.
+
+    With a unit, only its subtree, then the root's row: cheap enough to run
+    after each unit, so readers see its totals while the scan goes on. A
+    hard-linked file whose counted copy moves to or from another unit, and
+    owners, wait for the pass over the whole tree at the end of the scan."""
+    lo, hi = ("", None) if unit is None else (unit, unit + END)
+    rng, args = ("", ()) if unit is None else (" AND dir >= ? AND dir < ?", (lo, hi))
     db.execute("UPDATE links SET counted = NOT counted WHERE counted != "
-               "(dir = (SELECT min(dir) FROM links l WHERE l.ino = links.ino))")
+               "(dir = (SELECT min(dir) FROM links l WHERE l.ino = links.ino))"
+               + ("" if unit is None else
+                  " AND ino IN (SELECT ino FROM links WHERE dir >= ? AND dir < ?)"), args)
     linked = {}
     for d, uid, gid, nbytes, apparent in db.execute(
-            "SELECT dir, uid, gid, bytes, apparent_bytes FROM links WHERE counted"):
+            "SELECT dir, uid, gid, bytes, apparent_bytes FROM links WHERE counted" + rng, args):
         linked.setdefault(d, []).append((uid, gid, 1, nbytes, apparent))
-    usage = db.execute("SELECT dir, uid, gid, files, bytes, apparent_bytes FROM usage")
+    usage = db.execute("SELECT dir, uid, gid, files, bytes, apparent_bytes FROM usage"
+                       + (" WHERE dir >= ? AND dir < ?" if unit is not None else "")
+                       + " ORDER BY dir, uid, gid", args)
     row = next(usage, None)
     owners, updates, stack = {}, [], []  # stack: [key, totals, stored totals]
 
@@ -370,7 +412,7 @@ def totals(db):
                 ptot[i] += tot[i]
 
     for key, error, *stored in in_order(
-            db, "SELECT key, error, bytes, apparent_bytes, files, subdirs, unreadable FROM dirs"):
+            db, "SELECT key, error, bytes, apparent_bytes, files, subdirs, unreadable FROM dirs", lo, hi):
         while stack and not key.startswith(stack[-1][0] + SEP):
             close()
         tot = [0, 0, 0, 1, 1 if error else 0]
@@ -390,46 +432,117 @@ def totals(db):
         close()
     db.executemany("UPDATE dirs SET bytes = ?, apparent_bytes = ?, files = ?, subdirs = ?, "
                    "unreadable = ? WHERE key = ?", updates)
+    if unit is not None:
+        root_totals(db)
+        return root
     db.execute("DELETE FROM owners")
     db.executemany("INSERT INTO owners VALUES (?,?,?,?,?)", [(u, g, *v) for (u, g), v in owners.items()])
     return root
 
 
+def units(db):
+    """The keys of the directories directly under the root, each found by one
+    index lookup past the previous one's subtree."""
+    found = []
+    row = db.execute("SELECT key FROM dirs WHERE key > '' ORDER BY key LIMIT 1").fetchone()
+    while row:
+        found.append(row[0])
+        row = db.execute("SELECT key FROM dirs WHERE key >= ? ORDER BY key LIMIT 1",
+                         (row[0] + END,)).fetchone()
+    return found
+
+
+def root_totals(db):
+    """The root's row from what is directly in it and its units' rows."""
+    error, = db.execute("SELECT error FROM dirs WHERE key = ''").fetchone()
+    tot = [0, 0, 0, 1, 1 if error else 0]
+    for nbytes, apparent, files in db.execute(
+            "SELECT bytes, apparent_bytes, files FROM direct WHERE dir = ''"):
+        tot[0] += nbytes
+        tot[1] += apparent
+        tot[2] += files
+    for key in units(db):
+        sub = db.execute("SELECT bytes, apparent_bytes, files, subdirs, unreadable FROM dirs "
+                         "WHERE key = ?", (key,)).fetchone()
+        for i in range(5):
+            tot[i] += sub[i]
+    db.execute("UPDATE dirs SET bytes = ?, apparent_bytes = ?, files = ?, subdirs = ?, "
+               "unreadable = ? WHERE key = ''", tot)
+
+
+def add_end(db, counts, end):
+    """Add one part's end line to the scan's counts and names, in db."""
+    for k, v in end.items():
+        if k not in ("users", "groups", "seconds"):
+            counts[k] = counts.get(k, 0) + v
+    db.executemany("INSERT OR REPLACE INTO users VALUES (?,?)", [(int(k), v) for k, v in end["users"].items()])
+    db.executemany("INSERT OR REPLACE INTO groups VALUES (?,?)", [(int(k), v) for k, v in end["groups"].items()])
+    db.execute("INSERT OR REPLACE INTO progress VALUES ('counts', ?)", (json.dumps(counts),))
+
+
+def commit(db):
+    db.execute("COMMIT")
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+
 def scan(t):
     name = t["name"]
-    started = time.time()
-    push_metrics(name, {"scan_running": 1, "scan_elapsed_seconds": 0})
-    log.info("%s: scanning %s:%s", name, t["address"], t["root"])
+    db = open_db(t)
+    progress = dict(db.execute("SELECT key, value FROM progress"))
+    started = progress.get("started", time.time())
+    counts = json.loads(progress.get("counts", "{}"))
+    answered = [counts.get("answered", 0)]
+    push_metrics(name, {"scan_running": 1, "scan_elapsed_seconds": round(time.time() - started),
+                        "scan_dirs_answered": answered[0]})
 
-    # How long the scan has run so far, so a first scan, which can take
-    # hours, shows progress, and each scan leaves a ramp whose top is its
-    # duration.
+    # How long the scan has run so far and how many directories it has
+    # done, so a first scan, which can take days, shows progress and its
+    # rate, and each scan leaves a ramp whose top is its duration.
     done = threading.Event()
 
-    def progress():
+    def report():
         while not done.wait(PROGRESS_S):
-            push_metrics(name, {"scan_elapsed_seconds": round(time.time() - started)})
+            push_metrics(name, {"scan_elapsed_seconds": round(time.time() - started),
+                                "scan_dirs_answered": answered[0]})
 
-    threading.Thread(target=progress, daemon=True).start()
-    db = open_db(t)
+    threading.Thread(target=report, daemon=True).start()
     try:
-        end = walk(t, db)
+        if progress:
+            log.info("%s: carrying on with the scan of %s:%s started %s, %d units to go", name,
+                     t["address"], t["root"], time.strftime("%F %T", time.localtime(started)),
+                     db.execute("SELECT count(*) FROM pending").fetchone()[0])
+        else:
+            log.info("%s: scanning %s:%s", name, t["address"], t["root"])
+            end = walk(t, db, None, answered)
+            db.execute("INSERT INTO progress VALUES ('started', ?)", (started,))
+            db.executemany("INSERT OR REPLACE INTO scan VALUES (?, ?)",
+                           [("address", t["address"]), ("root", t["root"])])
+            db.executemany("INSERT INTO pending VALUES (?)", [(k,) for k in units(db)])
+            add_end(db, counts, end)
+            root_totals(db)
+            commit(db)
+        for unit, in db.execute("SELECT key FROM pending ORDER BY key").fetchall():
+            t0 = time.time()
+            end = walk(t, db, unit, answered)
+            totals(db, unit)
+            counts["answered"] = answered[0]
+            add_end(db, counts, end)
+            db.execute("DELETE FROM pending WHERE key = ?", (unit,))
+            commit(db)
+            log.info("%s: /%s done in %.0fs: %s", name, path_of(unit), time.time() - t0,
+                     {k: v for k, v in end.items() if k not in ("users", "groups")})
         walked = time.time()
-        log.info("%s: walk done in %.0fs: %s", name, walked - started,
-                 {k: v for k, v in end.items() if k not in ("users", "groups")})
+        log.info("%s: walk done in %.0fs: %s", name, walked - started, counts)
+        db.execute("BEGIN IMMEDIATE")
         nbytes, _, nfiles, ndirs, unreadable = totals(db)
-        db.executemany("INSERT OR REPLACE INTO users VALUES (?,?)",
-                       [(int(k), v) for k, v in end["users"].items()])
-        db.executemany("INSERT OR REPLACE INTO groups VALUES (?,?)",
-                       [(int(k), v) for k, v in end["groups"].items()])
         info = {"target": name, "address": t["address"], "root": t["root"],
                 "started": int(started), "walk_seconds": round(walked - started),
                 "totals_seconds": round(time.time() - walked), "finished": int(time.time()),
-                **{f"walk_{k}": v for k, v in end.items() if k not in ("users", "groups", "seconds")}}
+                **{f"walk_{k}": v for k, v in counts.items() if k != "answered"}}
         db.execute("DELETE FROM scan")
         db.executemany("INSERT INTO scan VALUES (?, ?)", info.items())
-        db.execute("COMMIT")
-        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        db.execute("DELETE FROM progress")
+        commit(db)
     finally:
         done.set()
         if db.in_transaction:
@@ -443,20 +556,24 @@ def scan(t):
         "scan_running": 0, "scan_success": 1,
         "last_success_timestamp_seconds": int(time.time()),
         "scan_seconds": round(duration), "scan_elapsed_seconds": round(duration),
+        "scan_dirs_answered": answered[0],
         "walk_seconds": round(walked - started),
-        "dirs": ndirs, "dirs_listed": end["listed"], "dirs_changed": end["changed"],
+        "dirs": ndirs, "dirs_listed": counts["listed"], "dirs_changed": counts["changed"],
         "files": nfiles, "bytes": nbytes,
-        "unreadable_dirs": unreadable, "stat_errors": end["stat_errors"],
+        "unreadable_dirs": unreadable, "stat_errors": counts["stat_errors"],
     })
 
 
 def last_started(t):
-    """When the last scan that finished started; 0 if there is none, or if
-    it was of another host or directory."""
+    """When the last scan that finished started; 0 if there is none, if it
+    was of another host or directory, or if a scan is under way (it carries
+    on at once)."""
     try:
         db = sqlite3.connect(f"file:{db_path(t)}?mode=ro", uri=True)
         try:
             scan = dict(db.execute("SELECT key, value FROM scan"))
+            if db.execute("SELECT 1 FROM progress").fetchone():
+                return 0
         finally:
             db.close()
     except Exception:
@@ -499,6 +616,16 @@ def main():
     os.umask(0o002)
     SHIRE.chmod(0o775)
     install_query()
+    # One tracker at a time per directory: a second one (a one-off container
+    # left running across a deploy, say) would write the same databases.
+    lock = open(SHIRE / ".lock", "a")
+    while True:
+        try:
+            fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            log.warning("another tracker holds %s; waiting", SHIRE / ".lock")
+            time.sleep(TICK_S)
     retry_at = {}
     while True:
         for t in targets:

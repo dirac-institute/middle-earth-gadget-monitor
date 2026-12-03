@@ -696,12 +696,18 @@ on the host (sent over stdin, like the agent; `nice 19`, `ionice` best-effort
 **One database per target**, `<name>.sqlite` in
 `/service/shire/gadget-monitor/disk-tracker` (a big tree's database doesn't
 fit on the VM's 16 GB `/local`), with one schema, updated in place. A scan
-is one transaction: the walker's answers are applied as they arrive, the
-totals are brought up to date at the end, it commits, and the WAL is
-checkpointed into the database file. A scan that fails or is killed (by a
-deploy, say) leaves nothing behind. The database is in WAL mode so that the
-thread that feeds the walker can read the directories as they were before
-the scan, from a second connection, while the scan changes them.
+is done in parts, each one transaction: the root directory alone, then each
+directory directly under the root with everything below it (a **unit**:
+`aheinze`, `rstrau`, ... on shire), in key order, then the totals of the
+whole tree. Each part runs the walker in its own SSH session, applies its
+answers as they arrive, commits, and checkpoints the WAL into the database
+file. The units still to do are in the `pending` table, so a scan that
+fails or is stopped (by a deploy, say) loses only the unit it was in: the
+next start carries on from there, right away. That matters for the first
+scan of shire, which takes days on a cold cache. The database is in WAL
+mode so that the thread that feeds the walker can read the directories as
+they were before the part, from a second connection, while the part
+changes them.
 
 **Readers on any host.** The directory is readable by everyone, and the
 database file is `664`: only the service user and group can write to it.
@@ -709,16 +715,20 @@ At startup the container copies `query.py` next to the databases, so anyone
 on a host that mounts shire can run it (Python 3.9 and its standard library
 are enough). It opens the database **immutable**: SQLite ignores the WAL and
 takes no locks, which suits NFS. So it reads the database file as the last
-checkpoint left it, which is the last finished scan, even while a scan runs.
-The one moment it can go wrong is the checkpoint at the end of a scan,
-which rewrites pages of the file in place: a query that overlaps it may mix
-two scans. `query.py` notices that the file changed while it ran and says
-to run it again.
+checkpoint left it: while a scan runs, the units it has finished are new,
+with their totals, and the others are as the last scan left them (missing,
+during a first scan). The root's total adds up the units as they are;
+`owners` and hard links shared between units are brought up to date only
+at the end. `query.py info` lists the units still to go, and the other
+commands say when a scan is under way. A checkpoint rewrites pages of the
+file in place, so a query that overlaps one may mix before and after:
+`query.py` notices that the file changed while it ran and says to run it
+again.
 
 **Scans are incremental.** The container sends the walker every directory
 it knows: its path, the inode, ctime and mtime seen last time, the names of
 the files in it, and a digest of what they added up to. The walker's pool
-of threads (16 by default) `stat`s each directory.
+of threads (32 by default) `stat`s each directory.
 - **Unchanged** (no entry created, removed or renamed): it isn't listed
   again, but its files are lstatted by name, so a file that grew, shrank
   or changed owner in place is seen. If they add up to the same digest,
@@ -781,7 +791,8 @@ directory. Names that aren't UTF-8 are written `\xNN`, a backslash `\\`.
 | `direct` (view) | | `usage` plus the counted `links`: everything counted directly in a directory |
 | `owners` | one per owner | `direct` summed over the whole tree |
 | `users`, `groups` | | names, as the host resolves them |
-| `scan` | key/value | the last scan that finished: target, root, start and end times, walk and totals seconds, and what its walk did: directories checked, listed, restatted (unchanged, files lstatted), changed (restatted with a different digest) and gone, files lstatted, listings that failed, stat errors |
+| `scan` | key/value | the last scan that finished: target, root, start and end times, walk and totals seconds, and what its walk did: directories checked, listed, restatted (unchanged, files lstatted), changed (restatted with a different digest) and gone, files lstatted, listings that failed, stat errors. `address` and `root` are written when a first scan starts |
+| `progress`, `pending` | key/value; one per unit | the scan under way, if any: its start and counts so far; the units it has still to walk |
 
 The three questions it is built for:
 - **a directory's total:** its `dirs` row;
@@ -790,9 +801,11 @@ The three questions it is built for:
   FROM direct WHERE dir >= :k AND dir < :k || char(2) GROUP BY uid, gid`,
   one range scan of the primary keys of `usage` and `links`.
 
-`dirs` totals and `owners` are derived: at the end of each scan one pass
-over `dirs` and `usage` in key order recomputes them, and writes only the
-rows that changed.
+`dirs` totals and `owners` are derived: at the end of each unit, one pass
+over its range of `dirs` and `usage` in key order recomputes its totals,
+and the root's row adds up the units; at the end of the scan the same pass
+over the whole tree recomputes everything, `owners` included. Each writes
+only the rows that changed.
 
 **What is counted.** Regular files and anything else that isn't a
 directory or symlink, plus each directory's own blocks. Symlinks are not
@@ -808,17 +821,17 @@ such directories a subtree has, and `query.py` prints it (#57).
 **Metrics**, per target (`target` label), pushed to VictoriaMetrics after
 each scan: `gadget_disk_tracker_scan_running`, `_scan_success`,
 `_last_success_timestamp_seconds`, `_scan_seconds`, `_walk_seconds`,
-`_scan_elapsed_seconds` (also pushed every 5 minutes while a scan runs, so
-each scan draws a ramp whose top is its duration),
+`_scan_elapsed_seconds` (also pushed every 5 minutes while a scan runs,
+counted from its start across restarts, so each scan draws a ramp whose top
+is its duration), `_scan_dirs_answered` (likewise: directories done so far,
+whose rate is the **Disk scan rate** panel, for tuning `threads`),
 `_dirs`, `_dirs_listed` (listed by this scan: changed or new),
 `_dirs_changed` (not listed, but files in them changed in place),
 `_files`, `_bytes`,
 `_unreadable_dirs`, `_stat_errors`; the **Disk tracker** row of Gadget
-collector internals shows them. A failed scan is retried after an hour. A
-restart of the container (any deploy) kills a scan in progress, and the
-next one starts again right away from the last finished scan; only the
-first scan of a target, which lists everything, is long enough for that to
-matter.
+collector internals shows them. A failed scan is retried after an hour,
+from the unit it failed in. A restart of the container (any deploy) stops a
+scan in progress, and it carries on at once from the unit it was in.
 
 ## Local development
 
