@@ -118,7 +118,9 @@ Where the build differs from the original plan:
   mtime changed are listed again; the files of the others are lstatted by
   name. It is not a probe and writes only a handful of
   `gadget_disk_tracker_*` series. Its database lives only on shire, outside
-  the 10 GB budget; see "Size budget".
+  the 10 GB budget; see "Size budget". It is readable from any host that
+  mounts shire, with the `query.py` copied beside it, which opens it
+  immutable (no WAL, no locks over NFS).
 - **The VM reboot test has not been run.** It would end the session doing
   the build. `kill -9` of a container was verified to restart it.
 

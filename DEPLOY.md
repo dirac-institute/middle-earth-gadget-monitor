@@ -181,7 +181,9 @@ podman compose up -d
    a scan finished less than a day ago, says `scanning`. The first scan of
    shire takes hours, later ones much less; when it finishes the log says
    `done in`, and `query.py info`
-   (README.md, "Disk tracker") shows it.
+   (README.md, "Disk tracker") shows it. `query.py` is copied to
+   `/service/shire/gadget-monitor/disk-tracker/` at startup, with the
+   database beside it mode `664`.
 7. `podman logs gadget-monitor-grafana` says `Admin folder restricted to
    admins (anonymous gets 403)`, and logged out, the dashboard list shows
    only the gadget-monitor folder.

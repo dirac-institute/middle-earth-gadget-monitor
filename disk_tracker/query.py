@@ -9,19 +9,26 @@
 
 Every command takes --db FILE and --apparent; owners and user take --limit N.
 PATH is absolute (under the scanned root) or relative to it. FILE defaults to
-the only database in /srv/shire, so in the container this is enough:
+the only database next to this script (the tracker puts a copy of it beside
+the databases), or in /srv/shire. From any host that mounts shire:
 
-  podman exec gadget-monitor-disk-tracker python3 /srv/disk_tracker/query.py du /astro/store/shire --depth 1
+  /astro/store/shire/@Service/gadget/data/gadget-monitor/disk-tracker/query.py du /astro/store/shire --depth 1
+
+(/service/shire/gadget-monitor/disk-tracker/query.py on the gadget VM).
+
+It needs only Python 3 and its standard library.
 
 Sizes are allocated space (as du); add --apparent for file sizes instead.
 Every total is of the whole tree under a directory.
 """
 
 import argparse
-import glob
+import os
 import sqlite3
 import sys
 import time
+import urllib.parse
+from pathlib import Path
 
 SEP, END = "\x01", "\x02"  # as in tracker.py
 
@@ -33,15 +40,32 @@ def human(n):
         n /= 1024
 
 
+def find_db():
+    for d in (Path(__file__).resolve().parent, Path("/srv/shire")):
+        found = sorted(d.glob("*.sqlite"))
+        if len(found) == 1:
+            return found[0]
+        if found:
+            sys.exit(f"pick a database with --db: {', '.join(map(str, found))}")
+    sys.exit("no database next to query.py or in /srv/shire: give one with --db")
+
+
 def open_db(path):
-    if path is None:
-        found = glob.glob("/srv/shire/*.sqlite")
-        if len(found) != 1:
-            sys.exit(f"pick a database with --db: {found or 'none in /srv/shire'}")
-        path = found[0]
-    # Read-only. A scan in progress doesn't get in the way: this reads the
-    # last scan that finished (WAL mode).
-    return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    """Open the database immutable: SQLite ignores the WAL and takes no
+    locks, which suits a file on NFS read from other hosts. What it reads is
+    the database file as the tracker's last checkpoint left it: the last
+    scan that finished. A scan in progress changes only the WAL, until it
+    finishes and checkpoints (see stat_of)."""
+    uri = "file:" + urllib.parse.quote(os.path.abspath(path)) + "?immutable=1"
+    return sqlite3.connect(uri, uri=True)
+
+
+def stat_of(path):
+    """What changes when the tracker checkpoints a finished scan into the
+    database file. If it changes while a query reads, the query may have read
+    some pages from each scan."""
+    st = os.stat(path)
+    return st.st_mtime_ns, st.st_size
 
 
 def root_of(db):
@@ -175,7 +199,7 @@ def cmd_user(db, args):
 
 def main():
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--db", help="database file (default: the one in /srv/shire)")
+    common.add_argument("--db", help="database file (default: the one next to query.py, or in /srv/shire)")
     common.add_argument("--apparent", action="store_true", help="file sizes rather than allocated space")
     limit = argparse.ArgumentParser(add_help=False)
     limit.add_argument("--limit", type=int, default=30, help="rows to print (default 30)")
@@ -192,9 +216,19 @@ def main():
     p.add_argument("name")
     p.add_argument("path", nargs="?")
     args = ap.parse_args()
-    db = open_db(args.db)
+    path = args.db or find_db()
+    before = stat_of(path)
+    db = open_db(path)
     t0 = time.monotonic()
-    globals()[f"cmd_{args.cmd}"](db, args)
+    try:
+        globals()[f"cmd_{args.cmd}"](db, args)
+    except sqlite3.DatabaseError as e:
+        if stat_of(path) == before:
+            raise
+        sys.exit(f"{e}: a scan finished and was written to {path} while this ran; run it again")
+    if stat_of(path) != before:
+        print(f"a scan finished and was written to {path} while this ran, so these numbers "
+              "may mix two scans; run it again", file=sys.stderr)
     print(f"({time.monotonic() - t0:.2f}s)", file=sys.stderr)
 
 

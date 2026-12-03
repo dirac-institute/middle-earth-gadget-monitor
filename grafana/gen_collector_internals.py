@@ -126,6 +126,10 @@ panels = [
         [target('last_over_time(gadget_disk_tracker_unreadable_dirs[8d])', "{{target}}", instant=True)],
         "Directories the scan's login could not list in the last scan. What is in them is missing from every total.",
         "short", [{"color": "text", "value": None}]),
+    ts("Disk scan elapsed time", (0, 35, 24, 8),
+       [target('gadget_disk_tracker_scan_elapsed_seconds', "{{target}}")],
+       "How long the running scan has taken so far, pushed every 5 minutes. Each scan draws a ramp; its top is the scan's duration. A ramp that stops short of a finished scan was killed (a deploy) or failed.",
+       "s"),
 ]
 
 dash = {

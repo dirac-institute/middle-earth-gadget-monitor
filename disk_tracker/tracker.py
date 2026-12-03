@@ -11,10 +11,17 @@ database, <name>.sqlite, that answers in well under a second:
 
 One database, one schema, updated in place. A scan is one transaction: the
 walker's answers are applied as they arrive, the totals are brought up to
-date at the end, and it commits. Until then readers see the last scan, and a
-scan that fails or is killed leaves nothing behind. The database is in WAL
-mode, so the thread that feeds the walker reads the directories, from a
-second connection, as they were before the scan, while the scan changes them.
+date at the end, it commits, and the WAL is checkpointed into the database
+file. The database is in WAL mode, so the thread that feeds the walker reads
+the directories, from a second connection, as they were before the scan,
+while the scan changes them. A scan that fails or is killed leaves nothing
+behind.
+
+The database file is meant to be read from any host that mounts shire, with
+query.py, which is copied next to it at startup. Those readers open it
+immutable: they ignore the WAL and take no locks (NFS), so they see the
+database file as the last checkpoint left it, that is the last finished
+scan. The file is 664, so they can't write to it.
 
 Scans are incremental. The walker is sent every known directory with its
 inode, ctime and mtime, the names of its files, and a digest of what they
@@ -53,8 +60,10 @@ KEY_SRC = Path("/run/secrets/ssh-key")
 KEY_COPY = Path("/dev/shm/gadget-ssh-key")
 VM_URL = os.environ["GADGET_VM_URL"]
 
+QUERY = SRV / "disk_tracker" / "query.py"
 RETRY_S = 3600          # after a failed scan
 TICK_S = 300            # how often the loop looks for a due scan
+PROGRESS_S = 300        # how often a running scan pushes its elapsed time
 SEP = "\x01"            # "/" in keys: sorts before any name byte
 END = "\x02"            # a subtree is the keys from k up to (not including) k + END
 BATCH = 10_000
@@ -168,6 +177,11 @@ def open_db(t):
     directory."""
     path = db_path(t)
     for attempt in (1, 2):
+        # Readable by everyone, for query.py on other hosts, and writable by
+        # the service user and group only. Set before SQLite opens it: the
+        # -wal and -shm files it creates take the database file's mode.
+        path.touch()
+        path.chmod(0o664)
         db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         db.executescript(SCHEMA + "PRAGMA synchronous=NORMAL; PRAGMA cache_size=-262144;")  # 256 MiB
         seen = dict(db.execute("SELECT key, value FROM scan WHERE key IN ('address', 'root')"))
@@ -384,8 +398,19 @@ def totals(db):
 def scan(t):
     name = t["name"]
     started = time.time()
-    push_metrics(name, {"scan_running": 1})
+    push_metrics(name, {"scan_running": 1, "scan_elapsed_seconds": 0})
     log.info("%s: scanning %s:%s", name, t["address"], t["root"])
+
+    # How long the scan has run so far, so a first scan, which can take
+    # hours, shows progress, and each scan leaves a ramp whose top is its
+    # duration.
+    done = threading.Event()
+
+    def progress():
+        while not done.wait(PROGRESS_S):
+            push_metrics(name, {"scan_elapsed_seconds": round(time.time() - started)})
+
+    threading.Thread(target=progress, daemon=True).start()
     db = open_db(t)
     try:
         end = walk(t, db)
@@ -406,6 +431,7 @@ def scan(t):
         db.execute("COMMIT")
         db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     finally:
+        done.set()
         if db.in_transaction:
             db.execute("ROLLBACK")
         db.close()
@@ -416,7 +442,8 @@ def scan(t):
     push_metrics(name, {
         "scan_running": 0, "scan_success": 1,
         "last_success_timestamp_seconds": int(time.time()),
-        "scan_seconds": round(duration), "walk_seconds": round(walked - started),
+        "scan_seconds": round(duration), "scan_elapsed_seconds": round(duration),
+        "walk_seconds": round(walked - started),
         "dirs": ndirs, "dirs_listed": end["listed"], "dirs_changed": end["changed"],
         "files": nfiles, "bytes": nbytes,
         "unreadable_dirs": unreadable, "stat_errors": end["stat_errors"],
@@ -453,12 +480,25 @@ def install_key():
         f.write(data)
 
 
+def install_query():
+    """Put query.py next to the databases, for people on other hosts. Written
+    to a temporary file and renamed, so a copy someone is running isn't
+    changed under them."""
+    tmp = SHIRE / ".query.py.new"
+    tmp.write_bytes(QUERY.read_bytes())
+    tmp.chmod(0o775)
+    tmp.replace(SHIRE / "query.py")
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         stream=sys.stdout)
     targets = tomllib.loads(CONFIG_FILE.read_text())["target"]
     log.info("targets: %s", ", ".join(f"{t['name']} ({t['address']}:{t['root']})" for t in targets))
     install_key()
+    os.umask(0o002)
+    SHIRE.chmod(0o775)
+    install_query()
     retry_at = {}
     while True:
         for t in targets:

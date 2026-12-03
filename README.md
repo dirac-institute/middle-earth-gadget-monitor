@@ -593,12 +593,23 @@ on the host (sent over stdin, like the agent; `nice 19`, `ionice` best-effort
 `/service/shire/gadget-monitor/disk-tracker` (a big tree's database doesn't
 fit on the VM's 16 GB `/local`), with one schema, updated in place. A scan
 is one transaction: the walker's answers are applied as they arrive, the
-totals are brought up to date at the end, and it commits. Until then
-readers see the last finished scan, and a scan that fails or is killed (by
-a deploy, say) leaves nothing behind. The database is in WAL mode: the
-thread that feeds the walker reads the directories as they were before the
-scan, from a second connection, while the scan changes them, and
-`query.py` can run during a scan.
+totals are brought up to date at the end, it commits, and the WAL is
+checkpointed into the database file. A scan that fails or is killed (by a
+deploy, say) leaves nothing behind. The database is in WAL mode so that the
+thread that feeds the walker can read the directories as they were before
+the scan, from a second connection, while the scan changes them.
+
+**Readers on any host.** The directory is readable by everyone, and the
+database file is `664`: only the service user and group can write to it.
+At startup the container copies `query.py` next to the databases, so anyone
+on a host that mounts shire can run it (Python 3.9 and its standard library
+are enough). It opens the database **immutable**: SQLite ignores the WAL and
+takes no locks, which suits NFS. So it reads the database file as the last
+checkpoint left it, which is the last finished scan, even while a scan runs.
+The one moment it can go wrong is the checkpoint at the end of a scan,
+which rewrites pages of the file in place: a query that overlaps it may mix
+two scans. `query.py` notices that the file changed while it ran and says
+to run it again.
 
 **Scans are incremental.** The container sends the walker every directory
 it knows: its path, the inode, ctime and mtime seen last time, the names of
@@ -626,10 +637,13 @@ The database is about 550 bytes per directory, names of files included
 (ecbellm 41 MB, `stream_team` 133 MB for 236,000 directories): the path is
 the key in `dirs`, `usage` and `names`, so deep trees cost more.
 
-Ask it with `disk_tracker/query.py` in the container:
+Ask it with `query.py` next to the database. Its default database is the
+only `.sqlite` file in its own directory:
 
 ```bash
-Q="podman exec gadget-monitor-disk-tracker python3 /srv/disk_tracker/query.py"
+Q=/astro/store/shire/@Service/gadget/data/gadget-monitor/disk-tracker/query.py  # arnor, gondor, shire, ...
+Q=/service/shire/gadget-monitor/disk-tracker/query.py                         # the gadget VM
+Q="podman exec gadget-monitor-disk-tracker python3 /srv/disk_tracker/query.py"  # in the container
 $Q info                                   # when the last scan ran, how long, totals
 $Q du /astro/store/shire/ecbellm          # the total under a directory
 $Q du /astro/store/shire --depth 2        # and its subdirectories', two levels down
@@ -643,9 +657,10 @@ the subdirectories' totals, biggest first, each followed by its own
 subdirectories down to depth N; under each directory broken down, a
 `(directly in ...)` line for the files in it makes the lines one level down
 add up to its total. Sizes are allocated space, as `du` counts it
-(`st_blocks`); `--apparent` gives file sizes instead. Any SQLite client on
-this VM can read the database too (open it with `?mode=ro`); not from
-another host, as WAL mode needs every reader on the same machine.
+(`st_blocks`); `--apparent` gives file sizes instead. Any SQLite client
+can read the database too: open it as `file:PATH?immutable=1`, as
+`query.py` does. Opened any other way from another host, SQLite would try
+to use the WAL and its locks over NFS.
 
 **Schema.** Directories are keyed by their path under the root, with
 `\x01` for each `/`: the root is `''`, `a/b` is `'\x01a\x01b'`. In key
@@ -689,6 +704,8 @@ such directories a subtree has, and `query.py` prints it (#57).
 **Metrics**, per target (`target` label), pushed to VictoriaMetrics after
 each scan: `gadget_disk_tracker_scan_running`, `_scan_success`,
 `_last_success_timestamp_seconds`, `_scan_seconds`, `_walk_seconds`,
+`_scan_elapsed_seconds` (also pushed every 5 minutes while a scan runs, so
+each scan draws a ramp whose top is its duration),
 `_dirs`, `_dirs_listed` (listed by this scan: changed or new),
 `_dirs_changed` (not listed, but files in them changed in place),
 `_files`, `_bytes`,
