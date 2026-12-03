@@ -7,6 +7,7 @@
 # 127.0.0.1 must be free. Everything is removed at the end.
 #
 #   saml/test/run.sh
+#   KEEP=1 saml/test/run.sh    # leave the containers up afterwards, to poke at
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
