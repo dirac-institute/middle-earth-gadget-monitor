@@ -22,6 +22,7 @@ whose password is on shire (see `SECRETS.md`).
 | `SECRETS.md` | The SSH key and Grafana password on `/service/shire`, and who can read them |
 | `PLAN.md` | Design: why the pieces are shaped the way they are, and the size budget |
 | `CLAUDE.md` | Notes for coding agents: testing against the live stack, what never to deploy live, GitHub rules |
+| `saml/README.md` | The SAML gate: UW NetID login and per-path rules in front of Grafana, registering with UW, the cut-over |
 | `monitoring/README.md` | The service VM monitor container (a VM's CPU, memory and disks), and how to add it to another service's repo |
 | `nightly/README.md` | Nightly agent that works open issues into PRs, one session per issue: setup, watching a session (`claude attach`), logs |
 

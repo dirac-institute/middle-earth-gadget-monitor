@@ -3,9 +3,12 @@
 #   sudo ./init.sh
 #   podman compose up -d --build
 #
-# Five containers, all running as the service account from service.conf:
+# Six containers, all running as the service account from service.conf:
 #   victoriametrics  time-series database (data on local disk)
 #   grafana          dashboards, published on 127.0.0.1:8080
+#   saml             UW NetID login in front of Grafana, on 127.0.0.1:8082;
+#                    not yet what the site's reverse proxy sends to
+#                    (saml/README.md)
 #   collector        runs checks on the targets over persistent SSH sessions
 #   backup           hourly/daily backups of local state to /service/shire
 #   monitoring       this VM's CPU, memory and disks, on port 9110
@@ -63,6 +66,27 @@ services:
       - "${GADGET_SHIRE_DIR}/secrets:/run/secrets/grafana:ro"
     ports:
       - "127.0.0.1:8080:3000"
+    restart: unless-stopped
+    labels:
+      idac.service: gadget-monitor
+
+  # Logs people in with their UW NetID (SAML) and passes them on to Grafana
+  # by the rules in saml/rules.conf. Until the cut-over in saml/README.md it
+  # is only reachable on the VM itself, on its own port.
+  saml:
+    build:
+      context: saml
+    image: localhost/gadget-monitor/saml:latest
+    container_name: gadget-monitor-saml
+    user: "${SVC_UID}:${SVC_GID}"
+    environment:
+      SAML_BASE_URL: "https://${SVC_FQDN}"
+      SAML_UPSTREAM: http://grafana:3000
+    volumes:
+      # The SP key and certificate, read into /dev/shm at start.
+      - "${GADGET_SHIRE_DIR}/secrets:/run/secrets/saml:ro"
+    ports:
+      - "127.0.0.1:8082:8080"
     restart: unless-stopped
     labels:
       idac.service: gadget-monitor

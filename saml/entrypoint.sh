@@ -1,0 +1,109 @@
+#!/bin/sh
+# Prepare /dev/shm/saml (memory) for httpd.conf, then start Apache:
+#
+#   env.conf          the settings below, as Defines
+#   sp.key, sp.crt    this site's SAML key and certificate, read off shire
+#                     once (it's hard-mounted; a shire outage mustn't hang
+#                     logins). Without them, a throwaway pair: the IdP won't
+#                     know it, so logins fail but bypass paths still work.
+#   sp-metadata.xml   what the IdP needs to know about this site, served at
+#                     /saml/metadata (README: "Registering with UW")
+#   rules.conf        the rules file turned into <LocationMatch> sections
+#
+# A rules file with a mistake stops the container, rather than run with
+# rules nobody wrote.
+set -eu
+
+BASE_URL=${SAML_BASE_URL:?SAML_BASE_URL is not set}
+BASE_URL=${BASE_URL%/}
+UPSTREAM=${SAML_UPSTREAM:-http://grafana:3000}
+# eduPersonPrincipalName, which UW's IdP sends as netid@washington.edu.
+USER_ATTRIBUTE=${SAML_USER_ATTRIBUTE:-urn:oid:1.3.6.1.4.1.5923.1.1.1.6}
+USER_SUFFIX=${SAML_USER_SUFFIX-@washington.edu}
+SECURE_COOKIE=${SAML_SECURE_COOKIE:-On}
+RULES=${SAML_RULES:-/etc/gadget-saml/rules.conf}
+
+SRC=/run/secrets/saml
+DST=/dev/shm/saml
+umask 077
+mkdir -p "$DST"
+
+cat > "$DST/env.conf" <<EOF
+Define SAML_BASE_URL $BASE_URL
+Define SAML_UPSTREAM $UPSTREAM
+Define SAML_USER_ATTRIBUTE $USER_ATTRIBUTE
+Define SAML_SECURE_COOKIE $SECURE_COOKIE
+EOF
+
+if timeout 20 cat "$SRC/saml-sp.key" > "$DST/sp.key" 2>/dev/null &&
+   timeout 20 cat "$SRC/saml-sp.crt" > "$DST/sp.crt" 2>/dev/null; then
+    echo "gadget: SAML key: $(openssl x509 -in "$DST/sp.crt" -noout -subject -enddate | tr '\n' ' ')"
+else
+    echo "gadget: WARNING $SRC/saml-sp.{key,crt} unreadable; using a throwaway key the IdP doesn't know, so logins will fail" >&2
+    openssl req -x509 -newkey rsa:3072 -nodes -days 30 -subj "/CN=throwaway" \
+        -keyout "$DST/sp.key" -out "$DST/sp.crt" 2>/dev/null
+fi
+
+# The SP metadata, as mellon_create_metadata writes it. The entityID is the
+# metadata's own URL, by convention.
+cert=$(grep -v -- '-----' "$DST/sp.crt" | tr -d '\n')
+cat > "$DST/sp-metadata.xml" <<EOF
+<?xml version="1.0"?>
+<EntityDescriptor xmlns="urn:oasis:names:tc:SAML:2.0:metadata" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" entityID="$BASE_URL/saml/metadata">
+  <SPSSODescriptor AuthnRequestsSigned="true" WantAssertionsSigned="true" protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">
+    <KeyDescriptor use="signing"><ds:KeyInfo><ds:X509Data><ds:X509Certificate>$cert</ds:X509Certificate></ds:X509Data></ds:KeyInfo></KeyDescriptor>
+    <KeyDescriptor use="encryption"><ds:KeyInfo><ds:X509Data><ds:X509Certificate>$cert</ds:X509Certificate></ds:X509Data></ds:KeyInfo></KeyDescriptor>
+    <SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="$BASE_URL/saml/logout"/>
+    <AssertionConsumerService index="0" isDefault="true" Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="$BASE_URL/saml/postResponse"/>
+  </SPSSODescriptor>
+</EntityDescriptor>
+EOF
+unset cert
+
+# Each rule becomes a <LocationMatch>, written last rule first: Apache lets a
+# later section override an earlier one, so the first rule that matches wins.
+# A NetID becomes the user attribute's value by adding USER_SUFFIX.
+awk -v suffix="$USER_SUFFIX" '
+function fail(msg) {
+    printf "gadget: %s line %d: %s\n", FILENAME, FNR, msg > "/dev/stderr"
+    bad = 1
+    exit 1
+}
+{ sub(/#.*/, "") }
+NF == 0 { next }
+{
+    action = $1; re = $2
+    if (re == "") fail("no regex")
+    if (re ~ /["\\]$/ || index(re, "\"")) fail("a regex can'\''t contain \" or end in \\")
+    block = sprintf("# %s line %d\n<LocationMatch \"%s\">\n", FILENAME, FNR, re)
+    if (action == "deny") {
+        if (NF != 2) fail("deny takes only a regex")
+        block = block "    MellonEnable off\n    Require all denied\n"
+    } else if (action == "allow") {
+        if (NF < 3) fail("allow needs bypass, all, or NetIDs after the regex")
+        if (NF == 3 && $3 == "bypass") {
+            block = block "    MellonEnable info\n    Require all granted\n"
+        } else if (NF == 3 && $3 == "all") {
+            block = block "    MellonEnable auth\n    Require valid-user\n"
+        } else {
+            users = ""
+            for (i = 3; i <= NF; i++) {
+                if ($i !~ /^[a-z0-9][a-z0-9._-]*$/ || $i == "all" || $i == "bypass")
+                    fail("not a NetID: " $i)
+                users = users " " $i suffix
+            }
+            block = block "    MellonEnable auth\n    Require user" users "\n"
+        }
+    } else {
+        fail("unknown action " action " (allow or deny)")
+    }
+    blocks[++n] = block "</LocationMatch>\n"
+}
+END {
+    if (bad) exit 1
+    for (i = n; i >= 1; i--) printf "%s", blocks[i]
+}' "$RULES" > "$DST/rules.conf.tmp"
+mv -f "$DST/rules.conf.tmp" "$DST/rules.conf"
+echo "gadget: $(grep -c '^<LocationMatch' "$DST/rules.conf") rule(s) from $RULES; upstream $UPSTREAM; site $BASE_URL"
+
+exec "$@"

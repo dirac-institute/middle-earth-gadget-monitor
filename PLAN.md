@@ -111,6 +111,13 @@ Where the build differs from the original plan:
   times the NFS servers, not local memory. `init.sh` builds the environments over
   SSH (`conda/setup.sh`, its own Miniconda per location, conda-forge only).
   About 50 series.
+- **Added after the plan: a SAML gate** (#64), built but not yet in the
+  traffic path. `saml/` is Apache with mod_auth_mellon: UW NetID login, then
+  first-match allow/deny rules per path (`saml/rules.conf`), proxying to one
+  upstream (Grafana) with the user in `X-Remote-User`. Authorization lives
+  there rather than in Grafana because more than Grafana will be behind
+  the site (#63). It waits on registering the site with UW's IdP; see
+  `saml/README.md`.
 - **The VM reboot test has not been run.** It would end the session doing
   the build. `kill -9` of a container was verified to restart it.
 

@@ -23,7 +23,7 @@ sudo ./init.sh --fresh
 Then verify:
 
 ```bash
-podman ps                                   # five gadget-monitor-* containers, Up
+podman ps                                   # six gadget-monitor-* containers, Up
 podman logs gadget-monitor-collector        # "<host>: agent up ..." for arnor, gondor, shire
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/   # 200
 ```
@@ -38,7 +38,7 @@ internals** shows an age under an hour.
 |---|---|
 | `service.conf` | Service account name, uid and gid (astro-gadget). The single source of truth; everything else reads it via `.env` |
 | `init.sh` | Host-level setup only: podman, the service account, SSH hardening, `/local` and shire directories, the Grafana admin password, `.env`, seeding/restoring local state, and (over SSH on arnor) the conda probe's environments |
-| `compose.yaml` | The five containers and their mounts |
+| `compose.yaml` | The six containers and their mounts |
 | `collector/` | Collector image: `collector.py` (VictoriaMetrics writer, SSH key, startup) and one module per kind of probe: `ssh_checks.py` (persistent SSH sessions, check scheduler), `ssh_login.py` (login probe), `websites.py` (website probe), `postgres.py` (PostgreSQL servers), `jupyterhub.py` (JupyterHubs), `service_vms.py` (service VM resources), `metrics_storage.py` (metrics database size and free space on `/local`); plus the agent, checks and config copied in |
 | `agent/agent.py` | Remote agent, sent to each target over the SSH session. Python 3.9, stdlib only |
 | `checks/*.sh` | One check per file (see README.md, "Adding a check") |
@@ -51,9 +51,10 @@ internals** shows an age under an hour.
 | `config/known_hosts` | Pinned SSH host keys for the targets |
 | `grafana/` | Grafana image: provisioned datasource and dashboards, entrypoint that syncs the admin password and locks the Admin folder, dashboard generators (`gen_hosts_overview.py`, `gen_websites.py`, `gen_postgres.py`, `gen_jupyterhub.py`, `gen_service_vms.py`, `gen_collector_internals.py`, `gen_metrics_storage.py`, `gen_nfs_server.py`, `gen_users.py`, sharing `user_usage.py`) |
 | `monitoring/` | Service VM monitor image and its compose settings (`monitoring/compose.yaml`, pulled into `compose.yaml` with `extends`): this VM's CPU, memory and disks on port 9110. The same folder goes into other service repos; see `monitoring/README.md` |
+| `saml/` | SAML gate image: UW NetID login and per-path rules (`rules.conf`) in front of Grafana; not yet in the traffic path. See `saml/README.md` |
 | `backup/` | Backup image: `backup-loop.sh` (scheduler), `backup-once.sh`, `restore.sh`, vmbackup/vmrestore binaries |
 | `dev-startup.sh` | Local development with Docker |
-| `tools/` | Checking dashboards from the VM: `panel_data.py` (what each panel would draw, as text), `screenshot.sh` (PNG of a panel or dashboard). Not deployed; see README.md, "Checking a dashboard" |
+| `tools/` | Run by hand on the VM: `panel_data.py` (what each panel would draw, as text), `screenshot.sh` (PNG of a panel or dashboard), `saml_sp_key.sh` (the SAML gate's key, once). Not deployed; see README.md, "Checking a dashboard", and `saml/README.md` |
 
 ## Containers
 
@@ -61,11 +62,12 @@ internals** shows an age under an hour.
 |---|---|---|---|
 | `gadget-monitor-vm` | `victoriametrics/victoria-metrics` (pinned) | `/local/gadget-monitor/vm` | compose network only |
 | `gadget-monitor-grafana` | built from `grafana/` | `/local/gadget-monitor/grafana` | `127.0.0.1:8080` |
+| `gadget-monitor-saml` | built from `saml/` | none (its SP key is copied to `/dev/shm` at start) | `127.0.0.1:8082` |
 | `gadget-monitor-collector` | built from `collector/Dockerfile` | none (the SSH key is copied to its tmpfs at start) | outbound SSH |
 | `gadget-monitor-backup` | built from `backup/` | `/local/gadget-monitor`, shire `backup/` | compose network |
 | `gadget-monitor-service-vm` | built from `monitoring/` | none (the VM's `/` read-only at `/host`) | port 9110 on every interface |
 
-All five run as astro-gadget (uid 1734450). That is required to read the
+All six run as astro-gadget (uid 1734450). That is required to read the
 secrets and write the backups on shire, which is exported with
 `root_squash`.
 
@@ -157,7 +159,7 @@ podman compose up -d
 
 ## Verifying a deployment
 
-1. `podman ps`: five containers `Up`. Run it again a minute later and check
+1. `podman ps`: six containers `Up`. Run it again a minute later and check
    the uptimes haven't reset.
 2. `podman logs gadget-monitor-collector`: `agent up` for every host, with
    no repeated `connect failed`.
@@ -175,7 +177,7 @@ podman compose up -d
 6. `podman logs gadget-monitor-grafana` says `Admin folder restricted to
    admins (anonymous gets 403)`, and logged out, the dashboard list shows
    only the gadget-monitor folder.
-7. Reboot the VM. Afterwards `podman ps` shows all five containers again,
+7. Reboot the VM. Afterwards `podman ps` shows all six containers again,
    because `podman-restart.service` is enabled by `init.sh`.
 
 ## Troubleshooting
