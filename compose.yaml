@@ -3,11 +3,16 @@
 #   sudo ./init.sh
 #   podman compose up -d --build
 #
-# Six containers, all running as the service account from service.conf:
+# All containers run as the service account from service.conf:
+#   front            the front door, published on 127.0.0.1:8080: Grafana,
+#                    log ingestion and the web reports (front/httpd.conf)
 #   victoriametrics  time-series database (data on local disk)
-#   grafana          dashboards, published on 127.0.0.1:8080
+#   victorialogs     web server logs from the service VMs (README.md, "Logs")
+#   goaccess         a traffic report per service from those logs, at /reports/
+#   mcp-logs         MCP server for querying those logs (front /mcp, 127.0.0.1:8081)
+#   grafana          dashboards, reached through front
 #   saml             UW NetID login in front of Grafana, on 127.0.0.1:8082;
-#                    not yet what the site's reverse proxy sends to
+#                    front sends it /saml/ only, until the cut-over
 #                    (saml/README.md)
 #   collector        runs checks on the targets over persistent SSH sessions
 #   backup           hourly/daily backups of local state to /service/shire
@@ -41,6 +46,81 @@ services:
     labels:
       idac.service: gadget-monitor
 
+  victorialogs:
+    image: docker.io/victoriametrics/victoria-logs:v1.54.0
+    container_name: gadget-monitor-vl
+    user: "${SVC_UID}:${SVC_GID}"
+    command:
+      - -storageDataPath=/storage
+      - -httpListenAddr=:9428
+      # As the metrics (README.md, "Logs"; contract C9). Records older than
+      # this, or more than 2 days ahead (-futureRetention's default), are
+      # dropped and counted.
+      - -retentionPeriod=365d
+      # Hard cap on /local, beside VictoriaMetrics' 4.5 GiB: the oldest days
+      # are dropped first. Graphed on Gadget collector internals.
+      - -retention.maxDiskSpaceUsageBytes=6GiB
+      - -loggerLevel=WARN
+    volumes:
+      - "${GADGET_LOCAL_DIR}/vl:/storage:z"
+    restart: unless-stopped
+    labels:
+      idac.service: gadget-monitor
+
+  front:
+    build:
+      context: front
+    image: localhost/gadget-monitor/front:latest
+    container_name: gadget-monitor-front
+    user: "${SVC_UID}:${SVC_GID}"
+    # The image's SIGWINCH is a graceful stop, which waits for open Grafana
+    # connections and gets killed after 10 s; SIGTERM stops at once, so a
+    # restart (tools/logs_ingest_user.sh) is a second or two of 503s.
+    stop_signal: SIGTERM
+    volumes:
+      # The log credentials, read into /dev/shm at start (front/entrypoint.sh).
+      - "${GADGET_SHIRE_DIR}/secrets:/run/secrets/front:ro"
+      - "${GADGET_LOCAL_DIR}/goaccess/reports:/srv/reports:ro,z"
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+    labels:
+      idac.service: gadget-monitor
+
+  goaccess:
+    build:
+      context: goaccess
+    image: localhost/gadget-monitor/goaccess:latest
+    container_name: gadget-monitor-goaccess
+    # A real init as PID 1 so SIGTERM stops the container promptly.
+    init: true
+    user: "${SVC_UID}:${SVC_GID}"
+    environment:
+      GADGET_VL_URL: http://victorialogs:9428
+    volumes:
+      # state/ (GoAccess databases, cursors) and reports/, which front serves.
+      - "${GADGET_LOCAL_DIR}/goaccess:/srv/goaccess:z"
+    restart: unless-stopped
+    labels:
+      idac.service: gadget-monitor
+
+  # Lets AI assistants query the logs (MCP.md, LOGS.md): from outside through
+  # front's /mcp with a token, and from agents on this VM on the loopback
+  # port. Its tools only read; VictoriaLogs' write paths aren't among them.
+  mcp-logs:
+    image: ghcr.io/victoriametrics/mcp-victorialogs:v1.11.0
+    container_name: gadget-monitor-mcp-logs
+    user: "${SVC_UID}:${SVC_GID}"
+    environment:
+      MCP_SERVER_MODE: http
+      MCP_LISTEN_ADDR: ":8081"
+      VL_INSTANCE_ENTRYPOINT: http://victorialogs:9428
+    ports:
+      - "127.0.0.1:8081:8081"
+    restart: unless-stopped
+    labels:
+      idac.service: gadget-monitor
+
   grafana:
     build:
       context: grafana
@@ -64,8 +144,6 @@ services:
     volumes:
       - "${GADGET_LOCAL_DIR}/grafana:/var/lib/grafana:z"
       - "${GADGET_SHIRE_DIR}/secrets:/run/secrets/grafana:ro"
-    ports:
-      - "127.0.0.1:8080:3000"
     restart: unless-stopped
     labels:
       idac.service: gadget-monitor
@@ -106,6 +184,7 @@ services:
     user: "${SVC_UID}:${SVC_GID}"
     environment:
       GADGET_VM_URL: http://victoriametrics:8428
+      GADGET_VL_URL: http://victorialogs:9428
     volumes:
       # Read once at startup and copied to /dev/shm (tmpfs) so reconnects never
       # touch the hard-mounted NFS share.

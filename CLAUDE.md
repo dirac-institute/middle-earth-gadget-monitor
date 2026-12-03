@@ -1,16 +1,18 @@
 # gadget-monitor: notes for agents
 
 SSH-based monitoring of `arnor`, `gondor` and `shire`: check scripts run on the targets,
-results go to VictoriaMetrics and are graphed in Grafana. Read `README.md`
+results go to VictoriaMetrics and are graphed in Grafana. The service VMs also
+send their Apache logs to VictoriaLogs here. Read `README.md`
 first (how it works, how to add a check), then `DEPLOY.md` (deploying,
 verifying, troubleshooting) and `PLAN.md` (design and the size budget) as
-needed.
+needed. `LOGS.md` is the reference for querying the web logs.
 
 ## The live deployment is on this VM
 
 - The production stack runs from `/root/middle-earth-gadget-monitor` (podman
-  compose project `gadget-monitor`, containers `gadget-monitor-{vm,grafana,
-  collector,backup}`). Grafana is at `127.0.0.1:8080`, behind the VM's
+  compose project `gadget-monitor`, containers `gadget-monitor-{front,vm,vl,
+  grafana,collector,goaccess,mcp-logs,backup,saml,service-vm}`). The front door
+  (Grafana, log ingestion, reports) is at `127.0.0.1:8080`, behind the VM's
   reverse proxy at https://gadget.astro.washington.edu/.
 - Container names and the project name are fixed, so
   `podman compose up -d --build --force-recreate` from **any** checkout of
@@ -52,6 +54,10 @@ There is no test suite. Test against the real thing:
   new check runs cleanly.
 - **The whole stack:** deploy, then walk "Verifying a deployment" in
   DEPLOY.md (steps 1-6; skip the reboot).
+- **The log pipeline:** `tests/contract_test.sh` posts the fixture and edge
+  cases through the front door and checks what VictoriaLogs stored. It needs
+  a temporary ingest user (`tools/logs_ingest_user.sh add example`, then
+  `remove example` afterwards).
 - `shellcheck` any shell you change; `python3 -m py_compile` any Python.
 
 ### Never deploy these to the live stack for testing
@@ -75,6 +81,8 @@ Say in the PR which parts were tested live and which weren't.
   checks" table, and add panels via the generator. Watch the series count
   (size budget in PLAN.md): every label combination is stored for a year.
 - Keep docs in step with the code (README, DEPLOY, PLAN status).
+- Web logs contain client IP addresses and user agents. Never put records,
+  IPs or user agents in issues, PRs or commit messages: only aggregates.
 - Commit messages: a one-line subject saying what changed, then a short body
   saying how and why (see `git log`).
 

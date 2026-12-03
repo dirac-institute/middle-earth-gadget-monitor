@@ -108,8 +108,10 @@ maintainer, who has a NetID and is a contact for the host name:
 1. **Make the key**, if `podman logs gadget-monitor-saml` says it's using a
    throwaway one: `sudo tools/saml_sp_key.sh`, then
    `podman compose up -d --force-recreate saml`.
-2. **Get the metadata**: `curl -s http://127.0.0.1:8082/saml/metadata`. The
-   entity ID is `https://gadget.astro.washington.edu/saml/metadata`.
+2. **Get the metadata**: it is public at
+   <https://gadget.astro.washington.edu/saml/metadata> (front sends `/saml/`
+   to the gate), so the registry can fetch it from there. That URL is also
+   the entity ID.
 3. **Register it** in UW's SP Registry,
    <https://iam-tools.u.washington.edu/spreg/> (log in with your NetID; "add
    a relying party"), pasting that metadata. As far as I know (not
@@ -118,10 +120,12 @@ maintainer, who has a NetID and is a contact for the host name:
 4. **Attributes**: the gate needs eduPersonPrincipalName
    (`urn:oid:1.3.6.1.4.1.5923.1.1.1.6`). Check in the registry that it is
    released to this SP, and request it there if not. Nothing else is needed.
-5. **Try it before the cut-over** (next section, step 1): it is the only way
-   to log in for real, since UW sends the browser back to
-   `https://gadget.astro.washington.edu/saml/postResponse`, which is
-   Grafana's until then.
+5. **Try a login**: open
+   <https://gadget.astro.washington.edu/saml/login?ReturnTo=/>. You should
+   get UW's login page, then land on Grafana; `podman logs
+   gadget-monitor-saml` shows the `POST /saml/postResponse` with a 303.
+   Grafana doesn't see the login yet: only `/saml/` goes through the gate
+   until the cut-over.
 
 These steps are what UW's SAML set-up generally looks like; UW's
 documentation now lives in UW Connect and couldn't be read from this VM,
@@ -129,11 +133,14 @@ so check the registry's own instructions as you go.
 
 ## Cut-over: putting the gate in front
 
+Today front (`front/httpd.conf`) owns `127.0.0.1:8080` and sends the gate
+only `/saml/`. The cut-over puts the gate in front of front:
+
 1. **Try it with the site still open.** In `compose.yaml`, move
-   `127.0.0.1:8080` from `grafana` to `saml` (`"127.0.0.1:8080:8080"`;
-   drop `grafana`'s `ports:`, which also makes the gate the only way in).
-   In `rules.conf`, keep the site open and put one test path behind the
-   login:
+   `127.0.0.1:8080` from `front` to `saml` (`"127.0.0.1:8080:8080"`, and
+   drop front's `ports:` so the gate is the only way in), and set
+   `SAML_UPSTREAM: http://front:8080`. In `rules.conf`, keep the site open
+   and put one test path behind the login:
    ```
    allow ^/api/health$  bypass
    allow ^/api/user$    all
@@ -143,13 +150,10 @@ so check the registry's own instructions as you go.
    page, then Grafana's answer. `podman logs gadget-monitor-saml` shows your
    NetID on that request.
 2. **Close it.** Change the last rule to `all` (or lists of NetIDs, and
-   denies) and run `podman compose up -d --build saml`.
-
-With the front door from #63 (`front/`) merged, the gate goes in front of
-it instead: `SAML_UPSTREAM=http://front:8080`, the gate on `127.0.0.1:8080`
-and no published port on `front`. Log ingestion (`^/insert/`) then needs a
-`bypass` rule, since the service VMs log in with their own passwords at
-front.
+   denies) and run `podman compose up -d --build saml`. Keep `bypass` rules
+   for the paths front guards itself: `^/insert/` (the service VMs log in
+   with their own passwords), and `^/mcp` and `^/reports/` until #65 moves
+   them to NetIDs.
 
 ## Testing
 
