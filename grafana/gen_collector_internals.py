@@ -106,12 +106,37 @@ panels = [
        [target(f'gadget_check_lines_dropped{{{H}}} > 0', "{{host}} / {{check}}")],
        "Malformed or excess (>500) output lines discarded by the collector. Empty is good.",
        "short"),
+    # Web server logs from the service VMs (README.md, "Logs").
+    row("Logs pipeline", 30),
+    ts("Time since last log record", (0, 31, 8, 8),
+       [target('time() - max by (service, logtype) (gadget_logs_last_record_timestamp_seconds)', "{{service}} {{logtype}}")],
+       "Age of each service's newest live record in VictoriaLogs. A line that keeps climbing is a service that stopped "
+       "sending (or a quiet site: error logs can be silent for days). Services silent for over 7 days drop off.",
+       "s"),
+    ts("Log records per 5 minutes", (8, 31, 8, 8),
+       [target('max by (service, logtype) (gadget_logs_records_5m)', "{{service}} {{logtype}}")],
+       "Live records received for each service in the 5 minutes before each probe.", "short"),
+    ts("Log rows ingested and dropped", (16, 31, 8, 8),
+       [target('sum(increase(gadget_vl_rows_ingested_total[1h]))', "ingested"),
+        target('sum by (reason) (increase(gadget_vl_rows_dropped_total[1h])) > 0', "dropped: {{reason}}", "B")],
+       "Per hour. Dropped: too_old/too_new are outside the accepted window (365 days back, 2 days ahead); "
+       "too_long_line over VictoriaLogs' line limit; invalid_request counts requests with a line that isn't JSON.",
+       "short"),
+    ts("Logs database size", (0, 39, 12, 8),
+       [target('max(gadget_vl_data_bytes)', "VictoriaLogs data"),
+        target('max(gadget_vl_disk_limit_bytes)', "cap (oldest days dropped above it)", "B")],
+       "Size of VictoriaLogs on /local against its -retention.maxDiskSpaceUsageBytes cap. At the cap it silently "
+       "drops the oldest days, so history gets shorter than 365 days.",
+       "bytes"),
+    state_timeline("Logs probe", (12, 39, 12, 8),
+        [target('max(gadget_logs_probe_success)', "VictoriaLogs")],
+        "Whether the collector could query VictoriaLogs.", "OK", "FAIL"),
 ]
 
 dash = {
     "uid": "gadget-collector-internals",
     "title": "Gadget collector internals",
-    "description": "Whether gadget-monitor itself is working: check runs, SSH sessions to each host, backups.",
+    "description": "Whether gadget-monitor itself is working: check runs, SSH sessions to each host, backups, the logs pipeline.",
     "tags": ["gadget-monitor"],
     "schemaVersion": 41,
     "editable": False,

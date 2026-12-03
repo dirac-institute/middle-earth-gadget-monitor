@@ -1,4 +1,5 @@
 {
+  "enabledMcpjsonServers": ["victorialogs"],
   "permissions": {
     "deny": [
       "Bash(gh pr merge:*)",

@@ -12,14 +12,16 @@ podman compose up -d --build
 
 The dashboards are at the VM's URL (the VM's reverse proxy terminates TLS and
 forwards to `127.0.0.1:8080`). Anyone can view; there is one `admin` account
-whose password is on shire (see `SECRETS.md`).
+whose password is on shire (see `SECRETS.md`). The service VMs also send their
+Apache logs here, for traffic reports and queries (see "Logs" below).
 
 ## Documents
 
 | File | What it covers |
 |---|---|
 | `DEPLOY.md` | Deploying, updating, backups and restore, verifying, troubleshooting |
-| `SECRETS.md` | The SSH key and Grafana password on `/service/shire`, and who can read them |
+| `SECRETS.md` | The SSH key, Grafana password and log credentials on `/service/shire`, and who can read them |
+| `LOGS.md` | Querying the service VMs' web logs (LogsQL, MCP, Grafana), and the interface contract with the service VMs |
 | `PLAN.md` | Design: why the pieces are shaped the way they are, and the size budget |
 | `CLAUDE.md` | Notes for coding agents: testing against the live stack, what never to deploy live, GitHub rules |
 | `monitoring/README.md` | The service VM monitor container (a VM's CPU, memory and disks), and how to add it to another service's repo |
@@ -30,7 +32,7 @@ whose password is on shire (see `SECRETS.md`).
 ```
  arnor, gondor, shire               this VM (podman compose)
  ┌──────────────┐   one SSH session   ┌───────────┐  import  ┌─────────────────┐
- │ remote agent │◄═══════════════════►│ collector ├─────────►│ victoriametrics │◄── grafana :8080
+ │ remote agent │◄═══════════════════►│ collector ├─────────►│ victoriametrics │◄── grafana ◄── front :8080
  │ (python3)    │   per host, kept    └───────────┘          └────────▲────────┘
  └──────────────┘   open; checks sent                          snapshot │
                     each cycle                                 ┌────────┴─┐
@@ -53,7 +55,8 @@ whose password is on shire (see `SECRETS.md`).
   metrics storage" dashboards. Hosts overview is the landing page and shows
   only the hosts; whether the monitor itself is working (check status, SSH
   sessions, backups) is on Gadget collector internals, linked from its
-  toolbar.
+  toolbar. Grafana is reached through **front**, an httpd front door that
+  also takes in the service VMs' logs (see "Logs").
 
 ## Adding a check
 
@@ -522,6 +525,107 @@ lines are dropped and counted. The collector's own metrics per VM:
 
 A VM with two filesystems and one disk is 46 series, sampled every minute:
 about 24 million samples (roughly 35 MB) a year per VM.
+
+## Logs
+
+The service VMs send their Apache access and error logs here. Each VM runs a
+`logship` container (from
+[middle-earth-service-example](https://github.com/dirac-institute/middle-earth-service-example))
+that parses the lines and posts them as JSON records; this VM stores them for
+365 days and serves them three ways. The two sides meet only at the
+**interface contract** at the end of `LOGS.md` (C1-C12): endpoint, auth,
+record schema, responses.
+
+```
+ service VM                            this VM
+ ┌─────────┐ POST /insert/jsonline     ┌───────┐        ┌──────────────┐
+ │ logship ├──── (Basic auth) ────────►│ front ├───────►│ victorialogs │◄── goaccess ──► /reports/
+ └─────────┘   via the VM's proxy      │ :8080 │        └──────▲───────┘◄── grafana (Logs org)
+                                       └─┬─┬───┘               └────────── mcp-logs (MCP.md)
+                                         │ └──► grafana (everything else)
+                                         └──► mcp-logs (/mcp/<token>, AI assistants)
+```
+
+- **front** (`front/httpd.conf`, Apache httpd) is the only thing on
+  `127.0.0.1:8080`. `POST /insert/jsonline` with a valid sender password goes
+  to VictoriaLogs, with the stream, time and message fields set here and the
+  client's query string thrown away (C4). Bodies over 8 MiB get `413`, other
+  methods `405`, and every other `/insert` or `/select` path `404`, so
+  VictoriaLogs is never otherwise reachable from outside. `/reports/` serves
+  the GoAccess reports, `/mcp/<token>` the MCP server; everything else goes
+  to Grafana, WebSockets included. `front/httpd.conf` is commented for
+  readers who don't know Apache's configuration language.
+- **victorialogs** (`gadget-monitor-vl`) keeps the records on
+  `/local/gadget-monitor/vl`: 365 days, capped at 6 GiB (the oldest days go
+  first at the cap). Records timestamped more than 365 days back or 2 days
+  ahead are dropped and counted (C9). It isn't backed up: the service VMs
+  keep 30 days of raw logs to replay from.
+- **goaccess** (`goaccess/reports.sh`) keeps one GoAccess report per
+  service. Every 10 minutes it adds the records since its last run, up to 2
+  minutes ago; at 03:30 Pacific it rebuilds every report from all of
+  retention, which is when late records (a backfill, a delayed delivery)
+  show up. Test records and unparsed lines are left out, and client IPs are
+  anonymized. To rebuild one now:
+  `podman exec gadget-monitor-goaccess rebuild <service>`.
+- **Grafana**: raw records carry client IPs, so the VictoriaLogs datasource
+  is in a second organization, **Logs**, that anonymous viewers never reach.
+  Log in as admin and switch organization to use Explore on it. The Grafana
+  entrypoint creates the organization and datasource on every start.
+- **mcp-logs** (`gadget-monitor-mcp-logs`) is VictoriaLogs' MCP server, for
+  AI assistants: from anywhere through front with a token (`MCP.md` says how
+  to connect claude.ai, ChatGPT or Claude Code), and on `127.0.0.1:8081`
+  without one for agents on this VM. `LOGS.md` has the query recipes.
+
+**Who may send, read the reports, or use the MCP server.** Three files in
+`/service/shire/gadget-monitor/secrets/` (mode 600, owned by astro-gadget;
+SECRETS.md):
+- `logs-ingest.htpasswd`: one bcrypt entry per service. Services keep the
+  plaintext password themselves; this VM keeps only the hash.
+- `logs-reports-password`: plaintext, for user `reports` on `/reports/`.
+- `logs-mcp-token`: plaintext, for the MCP server (`MCP.md`).
+
+The two people-facing ones are plaintext so anyone who can become the
+service account can read them and pass them on:
+
+```bash
+sudo -u astro-gadget cat /service/shire/gadget-monitor/secrets/logs-reports-password  # user: reports
+sudo -u astro-gadget cat /service/shire/gadget-monitor/secrets/logs-mcp-token
+```
+
+`init.sh` creates them if missing. The front door reads all three at start
+and keeps them in memory (the passwords hashed), so a change needs
+`podman restart gadget-monitor-front`. To register a service (C10):
+
+```bash
+sudo tools/logs_ingest_user.sh add <service>     # prints its password once
+sudo tools/logs_ingest_user.sh remove <service>  # revokes it
+```
+
+`<service>` is its `name` in `config/service_vms.toml`. Hand the password
+over out of band (never in git, a PR or an issue); the owner puts it in
+`/service/shire/<service>/secrets/logship-ingest-password` and runs
+`logship check`. Confirm the test record with `_time:15m service:<service>
+source:test` (`LOGS.md`). Nothing else needs configuring: the reports,
+Grafana and the freshness panels pick up a new service by themselves.
+
+**Is it working.** Every 5 minutes the collector (`collector/logs.py`) asks
+VictoriaLogs about itself; the **Logs pipeline** row on Gadget collector
+internals graphs it:
+
+| Metric | Meaning |
+|---|---|
+| `gadget_logs_last_record_timestamp_seconds{service,logtype}` | Time of the newest live record, over the last 7 days |
+| `gadget_logs_records_5m{service,logtype}` | Live records in the last 5 minutes |
+| `gadget_vl_rows_ingested_total` | Records stored (counter; resets when VictoriaLogs restarts) |
+| `gadget_vl_rows_dropped_total{reason}` | Records dropped: `too_old`, `too_new` (outside C9's window), `too_many_fields`, `too_long_line`; `invalid_request` counts requests with a line that isn't JSON |
+| `gadget_vl_data_bytes`, `gadget_vl_disk_limit_bytes` | VictoriaLogs' size on disk, and its cap |
+| `gadget_logs_probe_success` | 1 if VictoriaLogs answered |
+
+That is 4 series per service, and 8 more in all.
+
+**Testing** the gadget side needs no service VM: `tests/contract_test.sh`
+posts `tests/contract-v1.ndjson` (the C11 record and edge cases) through the
+front door and checks the responses and what VictoriaLogs stored.
 
 ## Collector metrics
 
