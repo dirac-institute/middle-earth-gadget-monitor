@@ -158,14 +158,26 @@ else
     echo "         sudo -u $SVC_USER cat $PW_FILE"
 fi
 
-# Who may send logs and who may read the web reports (README.md, "Logs").
-# Empty files refuse everyone; tools/logs_ingest_user.sh adds senders.
-for f in logs-ingest.htpasswd logs-reports.htpasswd; do
-    if as_svc 60 test -e "$SHIRE_DIR/secrets/$f"; then
+# Who may send logs (README.md, "Logs"): an empty file refuses everyone;
+# tools/logs_ingest_user.sh adds senders.
+if as_svc 60 test -e "$SHIRE_DIR/secrets/logs-ingest.htpasswd"; then
+    echo "  ok   logs-ingest.htpasswd present"
+else
+    as_svc 60 sh -c 'umask 077; : > "$1"' _ "$SHIRE_DIR/secrets/logs-ingest.htpasswd"
+    echo "  added empty logs-ingest.htpasswd"
+fi
+# The people-facing log credentials are plaintext, so whoever can become the
+# service account can read them and pass them on (SECRETS.md): the password
+# of the web reports, and the token of the logs MCP server (hex, as
+# front/entrypoint.sh requires).
+for f in logs-reports-password logs-mcp-token; do
+    if as_svc 60 test -s "$SHIRE_DIR/secrets/$f"; then
         echo "  ok   $f present"
     else
-        as_svc 60 sh -c 'umask 077; : > "$1"' _ "$SHIRE_DIR/secrets/$f"
-        echo "  added empty $f"
+        as_svc 60 sh -c 'umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" > "$1"' \
+            _ "$SHIRE_DIR/secrets/$f"
+        echo "  added $f: read it with"
+        echo "         sudo -u $SVC_USER cat $SHIRE_DIR/secrets/$f"
     fi
 done
 

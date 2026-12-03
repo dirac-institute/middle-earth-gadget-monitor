@@ -373,7 +373,8 @@ A missing data point then always comes with a reason you can see.
   backup/daily/...                     same layout, refreshed from latest once a day
   secrets/grafana-admin-password       0600
   secrets/logs-ingest.htpasswd         0600, one bcrypt entry per service VM
-  secrets/logs-reports.htpasswd        0600, who may read /reports/
+  secrets/logs-reports-password        0600, plaintext, user "reports" on /reports/
+  secrets/logs-mcp-token               0600, plaintext hex, the logs MCP server (MCP.md)
 ```
 
 ### Size budget (10 GB hard limit on shire)

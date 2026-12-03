@@ -541,8 +541,9 @@ record schema, responses.
  ┌─────────┐ POST /insert/jsonline     ┌───────┐        ┌──────────────┐
  │ logship ├──── (Basic auth) ────────►│ front ├───────►│ victorialogs │◄── goaccess ──► /reports/
  └─────────┘   via the VM's proxy      │ :8080 │        └──────▲───────┘◄── grafana (Logs org)
-                                       └───┬───┘               └────────── mcp-logs :8081 (agents)
-                                           └──► grafana (everything else)
+                                       └─┬─┬───┘               └────────── mcp-logs (MCP.md)
+                                         │ └──► grafana (everything else)
+                                         └──► mcp-logs (/mcp/<token>, AI assistants)
 ```
 
 - **front** (`front/httpd.conf`, Apache httpd) is the only thing on
@@ -551,7 +552,9 @@ record schema, responses.
   client's query string thrown away (C4). Bodies over 8 MiB get `413`, other
   methods `405`, and every other `/insert` or `/select` path `404`, so
   VictoriaLogs is never otherwise reachable from outside. `/reports/` serves
-  the GoAccess reports; everything else goes to Grafana, WebSockets included.
+  the GoAccess reports, `/mcp/<token>` the MCP server; everything else goes
+  to Grafana, WebSockets included. `front/httpd.conf` is commented for
+  readers who don't know Apache's configuration language.
 - **victorialogs** (`gadget-monitor-vl`) keeps the records on
   `/local/gadget-monitor/vl`: 365 days, capped at 6 GiB (the oldest days go
   first at the cap). Records timestamped more than 365 days back or 2 days
@@ -568,15 +571,29 @@ record schema, responses.
   is in a second organization, **Logs**, that anonymous viewers never reach.
   Log in as admin and switch organization to use Explore on it. The Grafana
   entrypoint creates the organization and datasource on every start.
-- **mcp-logs** (`gadget-monitor-mcp-logs`) is VictoriaLogs' MCP server, on
-  `127.0.0.1:8081` only, for AI agents on this VM. `LOGS.md` has the query
-  recipes.
+- **mcp-logs** (`gadget-monitor-mcp-logs`) is VictoriaLogs' MCP server, for
+  AI assistants: from anywhere through front with a token (`MCP.md` says how
+  to connect claude.ai, ChatGPT or Claude Code), and on `127.0.0.1:8081`
+  without one for agents on this VM. `LOGS.md` has the query recipes.
 
-**Who may send, and who may read the reports.** Two htpasswd files in
-`/service/shire/gadget-monitor/secrets/` (bcrypt, mode 600, owned by
-astro-gadget): `logs-ingest.htpasswd`, one user per service, and
-`logs-reports.htpasswd`, people who may read `/reports/`. The front door
-copies both to its tmpfs at start, so a change needs
+**Who may send, read the reports, or use the MCP server.** Three files in
+`/service/shire/gadget-monitor/secrets/` (mode 600, owned by astro-gadget;
+SECRETS.md):
+- `logs-ingest.htpasswd`: one bcrypt entry per service. Services keep the
+  plaintext password themselves; this VM keeps only the hash.
+- `logs-reports-password`: plaintext, for user `reports` on `/reports/`.
+- `logs-mcp-token`: plaintext, for the MCP server (`MCP.md`).
+
+The two people-facing ones are plaintext so anyone who can become the
+service account can read them and pass them on:
+
+```bash
+sudo -u astro-gadget cat /service/shire/gadget-monitor/secrets/logs-reports-password  # user: reports
+sudo -u astro-gadget cat /service/shire/gadget-monitor/secrets/logs-mcp-token
+```
+
+`init.sh` creates them if missing. The front door reads all three at start
+and keeps them in memory (the passwords hashed), so a change needs
 `podman restart gadget-monitor-front`. To register a service (C10):
 
 ```bash
@@ -589,13 +606,7 @@ over out of band (never in git, a PR or an issue); the owner puts it in
 `/service/shire/<service>/secrets/logship-ingest-password` and runs
 `logship check`. Confirm the test record with `_time:15m service:<service>
 source:test` (`LOGS.md`). Nothing else needs configuring: the reports,
-Grafana and the freshness panels pick up a new service by themselves. A
-report reader is added by hand:
-
-```bash
-htpasswd -nBC 10 <user> | sudo -u astro-gadget tee -a /service/shire/gadget-monitor/secrets/logs-reports.htpasswd
-podman restart gadget-monitor-front
-```
+Grafana and the freshness panels pick up a new service by themselves.
 
 **Is it working.** Every 5 minutes the collector (`collector/logs.py`) asks
 VictoriaLogs about itself; the **Logs pipeline** row on Gadget collector

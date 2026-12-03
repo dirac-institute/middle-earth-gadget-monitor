@@ -51,7 +51,7 @@ internals** shows an age under an hour.
 | `config/known_hosts` | Pinned SSH host keys for the targets |
 | `grafana/` | Grafana image: provisioned datasource and dashboards, entrypoint that syncs the admin password, locks the Admin folder and sets up the Logs organization, VictoriaLogs datasource plugin, dashboard generators (`gen_hosts_overview.py`, `gen_websites.py`, `gen_postgres.py`, `gen_jupyterhub.py`, `gen_service_vms.py`, `gen_collector_internals.py`, `gen_metrics_storage.py`, `gen_nfs_server.py`, `gen_users.py`, sharing `user_usage.py`) |
 | `monitoring/` | Service VM monitor image and its compose settings (`monitoring/compose.yaml`, pulled into `compose.yaml` with `extends`): this VM's CPU, memory and disks on port 9110. The same folder goes into other service repos; see `monitoring/README.md` |
-| `front/` | Front door image (httpd): `httpd.conf` routes Grafana, log ingestion and the reports; `entrypoint.sh` copies the htpasswd files off shire |
+| `front/` | Front door image (httpd): `httpd.conf` routes Grafana, log ingestion and the reports; `entrypoint.sh` reads the log credentials off shire into its tmpfs |
 | `goaccess/` | GoAccess image: `reports.sh`, the per-service report loop and `rebuild` |
 | `LOGS.md`, `.mcp.json` | Querying the logs (and the contract with the service VMs); the MCP server registered for Claude Code |
 | `tests/` | `contract_test.sh` and its fixture: the log pipeline against the contract |
@@ -64,7 +64,7 @@ internals** shows an age under an hour.
 | Container | Image | Data | Network |
 |---|---|---|---|
 | `gadget-monitor-vm` | `victoriametrics/victoria-metrics` (pinned) | `/local/gadget-monitor/vm` | compose network only |
-| `gadget-monitor-front` | built from `front/` (httpd) | none (htpasswd files copied to its tmpfs at start) | `127.0.0.1:8080` |
+| `gadget-monitor-front` | built from `front/` (httpd) | none (log credentials read into its tmpfs at start) | `127.0.0.1:8080` |
 | `gadget-monitor-vl` | `victoriametrics/victoria-logs` (pinned) | `/local/gadget-monitor/vl` | compose network only |
 | `gadget-monitor-grafana` | built from `grafana/` | `/local/gadget-monitor/grafana` | compose network (through front) |
 | `gadget-monitor-goaccess` | built from `goaccess/` | `/local/gadget-monitor/goaccess` | compose network |
@@ -185,7 +185,9 @@ podman compose up -d
    only the gadget-monitor folder.
 7. Logs: `podman logs gadget-monitor-grafana` also says `Logs organization
    (id N) has the VictoriaLogs datasource`, and `podman logs
-   gadget-monitor-front` counts the users in both htpasswd files. With a
+   gadget-monitor-front` counts the senders and says `/reports/` and
+   `/mcp` are open (otherwise a WARNING names the secret it couldn't
+   read). `https://<host>/mcp` answers 404 without the token. With a
    temporary sender, `tests/contract_test.sh` passes (CLAUDE.md, "Testing").
    On Gadget collector internals, **Logs probe** is `OK`.
 8. Reboot the VM. Afterwards `podman ps` shows all nine containers again,
