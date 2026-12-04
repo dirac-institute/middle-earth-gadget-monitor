@@ -22,6 +22,7 @@ Apache logs here, for traffic reports and queries (see "Logs" below).
 | `DEPLOY.md` | Deploying, updating, backups and restore, verifying, troubleshooting |
 | `SECRETS.md` | The SSH key, Grafana password and log credentials on `/service/shire`, and who can read them |
 | `LOGS.md` | Querying the service VMs' web logs (LogsQL, MCP, Grafana), and the interface contract with the service VMs |
+| `MCP.md` | Connecting an AI assistant (claude.ai, ChatGPT, Claude Code) to the logs and the metrics |
 | `PLAN.md` | Design: why the pieces are shaped the way they are, and the size budget |
 | `CLAUDE.md` | Notes for coding agents: testing against the live stack, what never to deploy live, GitHub rules |
 | `monitoring/README.md` | The service VM monitor container (a VM's CPU, memory and disks), and how to add it to another service's repo |
@@ -556,9 +557,10 @@ record schema, responses.
   client's query string thrown away (C4). Bodies over 8 MiB get `413`, other
   methods `405`, and every other `/insert` or `/select` path `404`, so
   VictoriaLogs is never otherwise reachable from outside. `/reports/` serves
-  the GoAccess reports, `/mcp/<token>` the MCP server; everything else goes
-  to Grafana, WebSockets included. `front/httpd.conf` is commented for
-  readers who don't know Apache's configuration language.
+  the GoAccess reports, `/mcp/<token>` the logs MCP server and
+  `/mcp-metrics/<token>` the metrics one; everything else goes to Grafana,
+  WebSockets included. `front/httpd.conf` is commented for readers who
+  don't know Apache's configuration language.
 - **victorialogs** (`gadget-monitor-vl`) keeps the records on
   `/local/gadget-monitor/vl`: 365 days, capped at 6 GiB (the oldest days go
   first at the cap). Records timestamped more than 365 days back or 2 days
@@ -579,24 +581,30 @@ record schema, responses.
   AI assistants: from anywhere through front with a token (`MCP.md` says how
   to connect claude.ai, ChatGPT or Claude Code), and on `127.0.0.1:8081`
   without one for agents on this VM. `LOGS.md` has the query recipes.
+- **mcp-metrics** (`gadget-monitor-mcp-metrics`) is the same for the metrics
+  database (VictoriaMetrics' `mcp-victoriametrics`), on front's
+  `/mcp-metrics/<token>` with a token of its own and on `127.0.0.1:8082`
+  (`MCP.md`, "The metrics server").
 
-**Who may send, read the reports, or use the MCP server.** Three files in
+**Who may send, read the reports, or use the MCP servers.** Four files in
 `/service/shire/gadget-monitor/secrets/` (mode 600, owned by astro-gadget;
 SECRETS.md):
 - `logs-ingest.htpasswd`: one bcrypt entry per service. Services keep the
   plaintext password themselves; this VM keeps only the hash.
 - `logs-reports-password`: plaintext, for user `reports` on `/reports/`.
-- `logs-mcp-token`: plaintext, for the MCP server (`MCP.md`).
+- `logs-mcp-token`: plaintext, for the logs MCP server (`MCP.md`).
+- `metrics-mcp-token`: plaintext, for the metrics MCP server (`MCP.md`).
 
-The two people-facing ones are plaintext so anyone who can become the
+The three people-facing ones are plaintext so anyone who can become the
 service account can read them and pass them on:
 
 ```bash
 sudo -u astro-gadget cat /service/shire/gadget-monitor/secrets/logs-reports-password  # user: reports
 sudo -u astro-gadget cat /service/shire/gadget-monitor/secrets/logs-mcp-token
+sudo -u astro-gadget cat /service/shire/gadget-monitor/secrets/metrics-mcp-token
 ```
 
-`init.sh` creates them if missing. The front door reads all three at start
+`init.sh` creates them if missing. The front door reads all four at start
 and keeps them in memory (the passwords hashed), so a change needs
 `podman restart gadget-monitor-front`. To register a service (C10):
 
