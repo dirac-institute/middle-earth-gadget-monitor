@@ -62,7 +62,8 @@ unset cert
 
 # Each rule becomes a <LocationMatch>, written last rule first: Apache lets a
 # later section override an earlier one, so the first rule that matches wins.
-# A NetID becomes the user attribute's value by adding USER_SUFFIX.
+# A NetID becomes the user attribute's value by adding USER_SUFFIX; @name
+# stands for the NetIDs in $SAML_GROUP_NAME (compose.yaml, x-access).
 awk -v suffix="$USER_SUFFIX" '
 function fail(msg) {
     printf "gadget: %s line %d: %s\n", FILENAME, FNR, msg > "/dev/stderr"
@@ -88,9 +89,20 @@ NF == 0 { next }
         } else {
             users = ""
             for (i = 3; i <= NF; i++) {
-                if ($i !~ /^[a-z0-9][a-z0-9._-]*$/ || $i == "all" || $i == "bypass")
-                    fail("not a NetID: " $i)
-                users = users " " $i suffix
+                if ($i ~ /^@/) {
+                    var = "SAML_GROUP_" toupper(substr($i, 2))
+                    if (var !~ /^SAML_GROUP_[A-Z0-9_]+$/ || ENVIRON[var] ~ /^[ \t]*$/)
+                        fail("group " $i " is empty: " var " is not set")
+                    m = split(ENVIRON[var], ids, /[ \t]+/)
+                } else {
+                    m = split($i, ids, / /)
+                }
+                for (j = 1; j <= m; j++) {
+                    if (ids[j] == "") continue
+                    if (ids[j] !~ /^[a-z0-9][a-z0-9._-]*$/ || ids[j] == "all" || ids[j] == "bypass")
+                        fail("not a NetID: " ids[j])
+                    users = users " " ids[j] suffix
+                }
             }
             block = block "    MellonEnable auth\n    Require user" users "\n"
         }

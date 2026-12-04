@@ -166,20 +166,18 @@ else
     as_svc 60 sh -c 'umask 077; : > "$1"' _ "$SHIRE_DIR/secrets/logs-ingest.htpasswd"
     echo "  added empty logs-ingest.htpasswd"
 fi
-# The people-facing log credentials are plaintext, so whoever can become the
-# service account can read them and pass them on (SECRETS.md): the password
-# of the web reports, and the token of the logs MCP server (hex, as
-# front/entrypoint.sh requires).
-for f in logs-reports-password logs-mcp-token; do
-    if as_svc 60 test -s "$SHIRE_DIR/secrets/$f"; then
-        echo "  ok   $f present"
-    else
-        as_svc 60 sh -c 'umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" > "$1"' \
-            _ "$SHIRE_DIR/secrets/$f"
-        echo "  added $f: read it with"
-        echo "         sudo -u $SVC_USER cat $SHIRE_DIR/secrets/$f"
-    fi
-done
+# The logs MCP server's token is plaintext, so whoever can become the
+# service account can read it and pass it on (SECRETS.md); hex, as
+# front/entrypoint.sh requires. (The web reports need a UW NetID instead.)
+f=logs-mcp-token
+if as_svc 60 test -s "$SHIRE_DIR/secrets/$f"; then
+    echo "  ok   $f present"
+else
+    as_svc 60 sh -c 'umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" > "$1"' \
+        _ "$SHIRE_DIR/secrets/$f"
+    echo "  added $f: read it with"
+    echo "         sudo -u $SVC_USER cat $SHIRE_DIR/secrets/$f"
+fi
 
 if as_svc 60 test -r "$SSH_KEY"; then
     echo "  ok   SSH key $SSH_KEY readable by $SVC_USER"

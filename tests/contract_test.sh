@@ -10,14 +10,16 @@
 #
 # INGEST_PASSWORD is the password of ingest user "example" (add it with
 # tools/logs_ingest_user.sh add example, remove it again afterwards).
-# FRONT (default http://127.0.0.1:8080) is the front door, and QUERY_IN
+# FRONT (default http://127.0.0.1:8083, front without the SAML gate; with
+# http://127.0.0.1:8080, through the gate, only the Grafana checks fail,
+# since they need a login) is the front door, and QUERY_IN
 # (default gadget-monitor-collector) a container on the compose network with
 # python3, from which VictoriaLogs is queried. Prints one line per check and
 # exits non-zero if any failed. The records it sends are source:test or
 # service:example, so they never show up as a real service's traffic.
 set -uo pipefail
 
-FRONT="${FRONT:-http://127.0.0.1:8080}"
+FRONT="${FRONT:-http://127.0.0.1:8083}"
 QUERY_IN="${QUERY_IN:-gadget-monitor-collector}"
 PW="${INGEST_PASSWORD:?set INGEST_PASSWORD to the password of ingest user example}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
