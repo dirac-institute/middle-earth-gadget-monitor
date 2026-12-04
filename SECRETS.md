@@ -12,6 +12,7 @@ into the containers that need them.
 | Report password, user `reports` (plaintext) | `/service/shire/gadget-monitor/secrets/logs-reports-password` | front | `init.sh`, if missing |
 | Logs MCP token (plaintext hex) | `/service/shire/gadget-monitor/secrets/logs-mcp-token` | front | `init.sh`, if missing |
 | SAML gate key and certificate | `/service/shire/gadget-monitor/secrets/saml-sp.{key,crt}` | saml | `tools/saml_sp_key.sh`, once |
+| Disk walker key (hex) | `/service/shire/gadget-monitor/secrets/disk-walker-key` | disk-tracker; the walker server on shire (root, locally) | `init.sh`, if missing |
 
 ## Ownership and root_squash
 
