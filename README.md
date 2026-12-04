@@ -690,7 +690,8 @@ an increase from zero. That goes away once the series is a day old.
 disks, and whose is it?" for each target in `config/disk_tracker.toml` (a
 host and a directory; today shire's `/astro/store/shire`). About every 24
 hours it logs in with the collector's key and runs `disk_tracker/walker.py`
-on the host (sent over stdin, like the agent; `nice 19`, `ionice` best-effort
+on the host (sent over stdin, like the agent, or run by the walker server
+below; `nice 19`, `ionice` best-effort
 7).
 
 **One database per target**, `<name>.sqlite` in
@@ -812,11 +813,65 @@ directory or symlink, plus each directory's own blocks. Symlinks are not
 followed and not counted: what they point to is counted where it lives, if
 that is under the root. Mount points are not crossed. A file with several
 hard links is counted once, in whichever of its directories sorts first, so
-a subtree holding several links to the same data counts it once. The walker
-runs as the login user (`astro-gadgetmon` on shire, not root), so a
-directory it can't list is recorded with its error and its contents are
+a subtree holding several links to the same data counts it once. Over SSH
+the walker runs as the login user (`astro-gadgetmon` on shire, not root), so
+a directory it can't list is recorded with its error and its contents are
 missing from every total; `unreadable` on each `dirs` row says how many
-such directories a subtree has, and `query.py` prints it (#57).
+such directories a subtree has, and `query.py` prints it. The walker server
+(next) fixes that (#57).
+
+### Walker server
+
+`via = "server"` in `config/disk_tracker.toml` has the tracker reach the
+walker through a small server on the host instead of SSH
+(`disk_tracker/server/`). It runs on shire, in a container started by
+root, with every capability dropped but `CAP_DAC_READ_SEARCH`: it can list
+any directory and lstat any file, but not write, and the tree is mounted
+read-only. The walker itself is the same file, built into the image, and
+the lines it reads and writes are the same as over SSH; the server only
+adds a handshake and runs one walker per connection (two at most at once,
+niced like the SSH one). A target can go back to SSH by dropping `via`.
+
+- **Key.** `disk-walker-key` in the secrets directory on shire (hex,
+  `astro-gadget`, mode 600, made by `init.sh`). Both sides read that same
+  file: the tracker over NFS, the server locally (its capability lets root
+  read it). The server sends a random nonce and the tracker answers with
+  its HMAC-SHA256 under the key, so the key never crosses the network. The
+  answers themselves (paths, sizes, owners) do, unencrypted, as they would
+  to anyone allowed to list the tree. To change the key, write a new one:
+  both read it at each connection.
+- **Limits.** The server answers only for the trees in
+  `GADGET_WALKER_ROOTS` (`/astro/store/shire`), and the walker refuses any
+  other root. Only metadata leaves it; it never opens a file.
+- **Names.** The image is Rocky 9 like shire, with `sssd-client`, and shares
+  the host's `/etc/passwd`, `/etc/group`, `nsswitch.conf` and sssd socket,
+  so users and groups resolve as on the host.
+- **Versions.** The walker on shire changes only when someone rebuilds the
+  server there, so the server announces the walker's `PROTOCOL` and the
+  tracker refuses a mismatch with a message saying to rebuild. Bump it in
+  `walker.py` when the lines change.
+
+**Setting it up on shire** (root, with IT):
+
+1. Install podman and `podman-compose` (or `podman compose` with a provider).
+2. Open TCP 9120 to the gadget VM only, e.g. `firewall-cmd --permanent
+   --zone=public --add-rich-rule='rule family=ipv4 source
+   address=<the VM's address>/32 port port=9120 protocol=tcp accept'`, then
+   `firewall-cmd --reload`.
+3. From a checkout of this repository: `cd disk_tracker/server && podman
+   compose up -d --build`. `podman logs gadget-disk-walker` says `walker
+   protocol 1, roots /astro/store/shire, port 9120`. `restart: always` and
+   podman's restart service bring it back after a reboot
+   (`systemctl enable podman-restart.service`).
+4. On the gadget VM, set `via = "server"` for shire in
+   `config/disk_tracker.toml` and deploy. The server's log then has a
+   `walker exited 0` line per unit of the next scan, and `query.py info`
+   afterwards shows `walk_unreadable_dirs` near 0: a directory recorded as
+   unreadable is tried again on every scan, as if new.
+
+After a change to `walker.py`, rebuild on shire (step 3) before or with
+the deploy. If the tracker can't connect, the scan fails and is retried
+hourly; a wrong key shows as `wrong key` in the server's log.
 
 **Metrics**, per target (`target` label), pushed to VictoriaMetrics after
 each scan: `gadget_disk_tracker_scan_running`, `_scan_success`,

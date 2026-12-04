@@ -210,6 +210,10 @@ services:
     volumes:
       # Read once at startup and copied to /dev/shm, as in the collector.
       - "${GADGET_SSH_KEY}:/run/secrets/ssh-key:ro"
+      # The walker server's key (via = "server"), disk-walker-key, read at
+      # each connection; the server on shire reads the same file. The whole
+      # directory, as for front: root can't stat a file in it (root_squash).
+      - "${GADGET_SHIRE_DIR}/secrets:/run/secrets/gadget:ro"
       # Databases are built and queried here, on shire: a big tree's
       # database doesn't fit on /local.
       - "${GADGET_SHIRE_DIR}/disk-tracker:/srv/shire"
