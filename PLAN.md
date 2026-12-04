@@ -133,7 +133,7 @@ Where the build differs from the original plan:
   immutable (no WAL, no locks over NFS).
   Private directories need the walker server (#57): the same walker, run by
   root on shire with only `CAP_DAC_READ_SEARCH`, reached over TCP with a
-  shared key instead of SSH. Per target, and waiting on IT to install it.
+  shared key instead of SSH. Per target; shire uses it.
 - **The VM reboot test has not been run.** It would end the session doing
   the build. `kill -9` of a container was verified to restart it.
 

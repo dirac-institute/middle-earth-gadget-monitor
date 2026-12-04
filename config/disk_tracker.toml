@@ -18,3 +18,6 @@ name = "shire"
 address = "shire.astro.washington.edu"
 user = "astro-gadgetmon"
 root = "/astro/store/shire"
+# The walker server runs on shire (README.md, "Walker server"): private
+# directories are counted.
+via = "server"
