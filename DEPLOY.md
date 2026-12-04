@@ -37,7 +37,7 @@ internals** shows an age under an hour.
 | File | Role |
 |---|---|
 | `service.conf` | Service account name, uid and gid (astro-gadget). The single source of truth; everything else reads it via `.env` |
-| `init.sh` | Host-level setup only: podman, the service account, SSH hardening, `/local` and shire directories, the Grafana admin password, `.env`, seeding/restoring local state, and (over SSH on arnor) the conda probe's environments |
+| `init.sh` | Host-level setup only: podman (and making its restart service wait for NFS at boot), the service account, SSH hardening, `/local` and shire directories, the Grafana admin password, `.env`, seeding/restoring local state, and (over SSH on arnor) the conda probe's environments |
 | `compose.yaml` | The ten containers and their mounts |
 | `collector/` | Collector image: `collector.py` (VictoriaMetrics writer, SSH key, startup) and one module per kind of probe: `ssh_checks.py` (persistent SSH sessions, check scheduler), `ssh_login.py` (login probe), `websites.py` (website probe), `postgres.py` (PostgreSQL servers), `jupyterhub.py` (JupyterHubs), `service_vms.py` (service VM resources), `metrics_storage.py` (metrics database size and free space on `/local`), `logs.py` (log freshness per service, VictoriaLogs' counters); plus the agent, checks and config copied in |
 | `agent/agent.py` | Remote agent, sent to each target over the SSH session. Python 3.9, stdlib only |
@@ -204,7 +204,48 @@ podman compose up -d
    temporary sender, `tests/contract_test.sh` passes (CLAUDE.md, "Testing").
    On Gadget collector internals, **Logs probe** is `OK`.
 9. Reboot the VM. Afterwards `podman ps` shows all ten containers again,
-   because `podman-restart.service` is enabled by `init.sh`.
+   because `podman-restart.service` is enabled by `init.sh`, and
+   `journalctl -b` shows the NFS mounts mounted before `podman-restart`
+   started (see "Boot order" below).
+
+## Boot order
+
+`restart: unless-stopped` only brings the containers back after a reboot
+because `init.sh` enables `podman-restart.service`. By default that unit
+waits only for the network, not for NFS. Five containers (front, grafana,
+collector, backup, disk-tracker) bind-mount paths on `/service/shire`. If
+one starts before the share is mounted, it fails; that fails the whole
+`podman-restart.service`, and systemd then kills the other containers'
+`conmon`, so podman loses track of them too. The monitoring would be down
+with nothing to raise an alarm. This happened on middle-earth-gpu after a
+reboot on 2026-11-19.
+
+So `init.sh` gives the unit a drop-in,
+`/etc/systemd/system/podman-restart.service.d/10-wait-for-network-mounts.conf`,
+that orders it after `remote-fs.target`. systemd reaches that target once
+every network mount in `/etc/fstab` is mounted, so it covers
+`/service/shire` and any other share without listing them. It is `Wants=`,
+not `Requires=`: if a mount fails, podman still tries to start the
+containers, as it would without the drop-in. `init.sh` stops if systemd
+didn't apply it.
+
+`init.sh` then checks each network mount in `/etc/fstab` and warns about any
+that boot won't wait for:
+
+- **`nofail` or `noauto` mounts.** systemd leaves these out of
+  `remote-fs.target`. If `/service/shire` is one, ask IT to drop the option
+  or to make it `x-systemd.automount`.
+- **`x-systemd.automount` mounts are fine.** The automount point exists early
+  in boot, and reading under it waits until the share is mounted.
+
+Shares mounted some other way (by autofs, or by hand) are not in `/etc/fstab`,
+so neither the drop-in nor the check knows about them.
+
+If containers are missing after a boot, check
+`systemctl status podman-restart.service` and `journalctl -b -u podman-restart`.
+`journalctl -b` should show the NFS mounts (`service-shire.mount` and any
+others) mounted, and `Reached target remote-fs.target`, before
+`Starting podman-restart.service`.
 
 ## Troubleshooting
 
@@ -231,5 +272,6 @@ podman compose up -d
   account with an NFS home on the targets. The persistent-session design
   exists because of that NFS home (see PLAN.md).
 - **If shire hangs while containers are starting** (for example at boot),
-  the containers that mount it (front, grafana, collector, backup) can't start
+  the containers that mount it (front, grafana, collector, backup,
+  disk-tracker) can't start
   until it recovers. Once running, only the backup container touches shire.
