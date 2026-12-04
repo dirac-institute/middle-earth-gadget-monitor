@@ -11,7 +11,7 @@ needed. `LOGS.md` is the reference for querying the web logs.
 
 - The production stack runs from `/root/middle-earth-gadget-monitor` (podman
   compose project `gadget-monitor`, containers `gadget-monitor-{front,vm,vl,
-  grafana,collector,goaccess,mcp-logs,backup,saml,service-vm}`). The way in
+  grafana,collector,goaccess,mcp-logs,backup,saml,disk-tracker,service-vm}`). The way in
   is the SAML gate (UW NetID login) at `127.0.0.1:8080`, behind the VM's
   reverse proxy at https://gadget.astro.washington.edu/; it passes requests
   to front (Grafana, log ingestion, reports). Front is also on
@@ -55,7 +55,7 @@ There is no test suite. Test against the real thing:
   `gadget_check_lines_dropped`, `gadget_ssh_connected`, ...) show whether a
   new check runs cleanly.
 - **The whole stack:** deploy, then walk "Verifying a deployment" in
-  DEPLOY.md (steps 1-6; skip the reboot).
+  DEPLOY.md (steps 1-8; skip the reboot).
 - **The log pipeline:** `tests/contract_test.sh` posts the fixture and edge
   cases through the front door and checks what VictoriaLogs stored. It needs
   a temporary ingest user (`tools/logs_ingest_user.sh add example`, then

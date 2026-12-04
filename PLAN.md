@@ -130,6 +130,20 @@ Where the build differs from the original plan:
   instead of a shared password; the MCP servers and log ingestion keep
   their own credentials. Logins work once the site is registered with UW's
   IdP; see `saml/README.md`.
+- **Added after the plan: disk tracker** (#53). A container that,
+  once a day, scans `/astro/store/shire` on shire over SSH and keeps a
+  SQLite database of space by directory and owner (README.md, "Disk
+  tracker"). Scans are incremental: only directories whose inode, ctime or
+  mtime changed are listed again; the files of the others are lstatted by
+  name. A scan commits each directory under the root as it finishes it,
+  so a restart loses only that one. It is not a probe and writes only a handful of
+  `gadget_disk_tracker_*` series. Its database lives only on shire, outside
+  the 10 GB budget; see "Size budget". It is readable from any host that
+  mounts shire, with the `query.py` copied beside it, which opens it
+  immutable (no WAL, no locks over NFS).
+  Private directories need the walker server (#57): the same walker, run by
+  root on shire with only `CAP_DAC_READ_SEARCH`, reached over TCP with a
+  shared key instead of SSH. Per target; shire uses it.
 - **The VM reboot test has not been run.** It would end the session doing
   the build. `kill -9` of a container was verified to restart it.
 
@@ -201,7 +215,7 @@ Where the build differs from the original plan:
                               (python3, shipped over stdin)
 ```
 
-Five containers, all running as uid 1734450:
+Six containers, all running as uid 1734450:
 
 | Service | Image | Role |
 |---|---|---|
@@ -209,6 +223,7 @@ Five containers, all running as uid 1734450:
 | `grafana` | official `grafana/grafana-oss`, pinned | Frontend. Published on `127.0.0.1:8080` |
 | `collector` | built from this repo (Python + OpenSSH client) | Schedules checks, manages the SSH connections, writes samples |
 | `backup` | built from this repo (vmbackup/vmrestore binaries + sqlite3) | Hourly and daily backups to shire, size watchdog |
+| `disk-tracker` | built from this repo (Python + OpenSSH client) | Daily scan of space by directory and owner on shire, into SQLite (added for #53) |
 | `monitoring` | built from `monitoring/` (Python) | This VM's CPU, memory and disks on port 9110, polled by the collector like any other VM (added for #19) |
 
 Apache and the hello-world Flask app are removed. Grafana serves HTTP itself,
@@ -400,6 +415,14 @@ A missing data point then always comes with a reason you can see.
   database without limit.
 - **The live database is held to 4.5 GB.** latest + daily ≤ 9 GB, plus
   grafana.db, stays under 10 GB.
+- **The disk tracker's database is outside the budget.** It lives only on
+  shire (`/service/shire/gadget-monitor/disk-tracker`), as the maintainer
+  decided on #56: it doesn't fit on the VM's `/local`. It is about 550
+  bytes per directory scanned, the names of its files included; for
+  `/astro/store/shire` (about 32 million directories, if 9% of its 353
+  million inodes are, as in the first hour of a scan) that is about 17 GB.
+  During a scan its WAL file grows with what the scan changes: as big as
+  the database during the first scan.
 - **Watchdog:** the backup container measures `/local/gadget-monitor/vm`
   before each run and **refuses to copy anything to shire** if the database
   is over 4.5 GB. It writes `gadget_storage_bytes{location}` and

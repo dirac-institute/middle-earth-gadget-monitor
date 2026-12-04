@@ -23,7 +23,8 @@ fi
 source "$CONF_FILE"
 
 mkdir -p "$DEV/local/vm" "$DEV/local/grafana" "$DEV/local/vl" "$DEV/local/goaccess/state" \
-    "$DEV/local/goaccess/reports" "$DEV/shire/backup" "$DEV/shire/secrets"
+    "$DEV/local/goaccess/reports" "$DEV/shire/backup" "$DEV/shire/secrets" \
+    "$DEV/shire/disk-tracker"
 [ -f "$DEV/local/.seeded" ] || echo "dev $(date -u +%FT%TZ)" > "$DEV/local/.seeded"
 if [ ! -s "$DEV/shire/secrets/grafana-admin-password" ]; then
     (umask 077; echo admin > "$DEV/shire/secrets/grafana-admin-password")
