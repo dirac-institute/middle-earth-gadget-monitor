@@ -11,8 +11,12 @@ podman compose up -d --build
 ```
 
 The dashboards are at the VM's URL (the VM's reverse proxy terminates TLS and
-forwards to `127.0.0.1:8080`). Anyone can view; there is one `admin` account
-whose password is on shire (see `SECRETS.md`). The service VMs also send their
+forwards to `127.0.0.1:8080`). Anyone with a UW NetID can view: the SAML
+gate (`saml/README.md`) logs people in and decides who may see what, by the
+lists of NetIDs in `compose.yaml` (`x-access`). The raw web logs, the
+traffic reports and the per-user dashboard are for the people on those
+lists. Grafana also has one `admin` account, for the API, whose password is
+on shire (see `SECRETS.md`). The service VMs also send their
 Apache logs here, for traffic reports and queries (see "Logs" below).
 
 ## Documents
@@ -24,7 +28,7 @@ Apache logs here, for traffic reports and queries (see "Logs" below).
 | `LOGS.md` | Querying the service VMs' web logs (LogsQL, MCP, Grafana), and the interface contract with the service VMs |
 | `PLAN.md` | Design: why the pieces are shaped the way they are, and the size budget |
 | `CLAUDE.md` | Notes for coding agents: testing against the live stack, what never to deploy live, GitHub rules |
-| `saml/README.md` | The SAML gate: UW NetID login and per-path rules in front of Grafana, registering with UW, the cut-over |
+| `saml/README.md` | The SAML gate: UW NetID login, per-path rules and who may see what, registering with UW |
 | `monitoring/README.md` | The service VM monitor container (a VM's CPU, memory and disks), and how to add it to another service's repo |
 | `nightly/README.md` | Nightly agent that works open issues into PRs, one session per issue: setup, watching a session (`claude attach`), logs |
 
@@ -33,7 +37,7 @@ Apache logs here, for traffic reports and queries (see "Logs" below).
 ```
  arnor, gondor, shire               this VM (podman compose)
  ┌──────────────┐   one SSH session   ┌───────────┐  import  ┌─────────────────┐
- │ remote agent │◄═══════════════════►│ collector ├─────────►│ victoriametrics │◄── grafana ◄── front :8080
+ │ remote agent │◄═══════════════════►│ collector ├─────────►│ victoriametrics │◄── grafana ◄── front ◄── saml :8080
  │ (python3)    │   per host, kept    └───────────┘          └────────▲────────┘
  └──────────────┘   open; checks sent                          snapshot │
                     each cycle                                 ┌────────┴─┐
@@ -126,8 +130,8 @@ show a percent.
 ## Checking a dashboard
 
 Two tools in `tools/` answer "does this panel show what I expect?" from the
-VM, without a browser. Both read the live Grafana on `127.0.0.1:8080` as the
-anonymous viewer; add `--admin` for the Admin folder (the password is read
+VM, without a browser. Both read the live Grafana on `127.0.0.1:8083` (front,
+without the SAML gate) as the anonymous viewer; add `--admin` for the Admin folder (the password is read
 from shire with `sudo -u astro-gadget`). Deploy the dashboard first: they
 show what Grafana is serving, not the JSON in your checkout.
 
@@ -284,7 +288,8 @@ What counts as "logged in" and "active" is defined once, in
 The **Users** row on Hosts overview shows the daily and weekly counts. The
 **Users (admin)** dashboard has per-user usage over any time range, counting
 only active intervals. It lives in the **Admin** folder, which the Grafana
-entrypoint restricts to admins on every start. The raw per-user series are
+entrypoint opens on every start to the NetIDs on the `users-dashboard` list
+in `compose.yaml` (`x-access`) and to admins, and to nobody else. The raw per-user series are
 still queryable by anyone who can reach Grafana's query API; that was judged
 acceptable, but no per-user ranking is shown publicly.
 
@@ -547,13 +552,15 @@ record schema, responses.
                                          └──► mcp-logs (/mcp/<token>, AI assistants)
 ```
 
-- **front** (`front/httpd.conf`, Apache httpd) is the only thing on
-  `127.0.0.1:8080`. `POST /insert/jsonline` with a valid sender password goes
+- **front** (`front/httpd.conf`, Apache httpd) sits behind the SAML gate,
+  which owns `127.0.0.1:8080` and lets `/insert/` and `/mcp` through
+  without a login (`saml/rules.conf`). `POST /insert/jsonline` with a valid sender password goes
   to VictoriaLogs, with the stream, time and message fields set here and the
   client's query string thrown away (C4). Bodies over 8 MiB get `413`, other
   methods `405`, and every other `/insert` or `/select` path `404`, so
   VictoriaLogs is never otherwise reachable from outside. `/reports/` serves
-  the GoAccess reports, `/mcp/<token>` the MCP server; everything else goes
+  the GoAccess reports (the gate lets in the `logs` list of NetIDs),
+  `/mcp/<token>` the MCP server; everything else goes
   to Grafana, WebSockets included. `front/httpd.conf` is commented for
   readers who don't know Apache's configuration language.
 - **victorialogs** (`gadget-monitor-vl`) keeps the records on
@@ -569,32 +576,29 @@ record schema, responses.
   anonymized. To rebuild one now:
   `podman exec gadget-monitor-goaccess rebuild <service>`.
 - **Grafana**: raw records carry client IPs, so the VictoriaLogs datasource
-  is in a second organization, **Logs**, that anonymous viewers never reach.
-  Log in as admin and switch organization to use Explore on it. The Grafana
-  entrypoint creates the organization and datasource on every start.
+  is in a second organization, **Logs**, whose members are the `logs` list
+  of NetIDs in `compose.yaml` (as Editors, for Explore) and the admins.
+  Switch organization (top left) to use Explore on it. The Grafana
+  entrypoint creates the organization and datasource, and sets its members,
+  on every start.
 - **mcp-logs** (`gadget-monitor-mcp-logs`) is VictoriaLogs' MCP server, for
   AI assistants: from anywhere through front with a token (`MCP.md` says how
   to connect claude.ai, ChatGPT or Claude Code), and on `127.0.0.1:8081`
   without one for agents on this VM. `LOGS.md` has the query recipes.
 
-**Who may send, read the reports, or use the MCP server.** Three files in
-`/service/shire/gadget-monitor/secrets/` (mode 600, owned by astro-gadget;
-SECRETS.md):
+**Who may send, read the reports, or use the MCP server.** The reports and
+the Logs organization go by UW NetID: the `logs` list in `compose.yaml`
+(`x-access`; `saml/README.md`). Sending and the MCP server use two files
+in `/service/shire/gadget-monitor/secrets/` (mode 600, owned by
+astro-gadget; SECRETS.md):
 - `logs-ingest.htpasswd`: one bcrypt entry per service. Services keep the
   plaintext password themselves; this VM keeps only the hash.
-- `logs-reports-password`: plaintext, for user `reports` on `/reports/`.
-- `logs-mcp-token`: plaintext, for the MCP server (`MCP.md`).
+- `logs-mcp-token`: plaintext, for the MCP server (`MCP.md`), so anyone
+  who can become the service account can read it and pass it on:
+  `sudo -u astro-gadget cat /service/shire/gadget-monitor/secrets/logs-mcp-token`.
 
-The two people-facing ones are plaintext so anyone who can become the
-service account can read them and pass them on:
-
-```bash
-sudo -u astro-gadget cat /service/shire/gadget-monitor/secrets/logs-reports-password  # user: reports
-sudo -u astro-gadget cat /service/shire/gadget-monitor/secrets/logs-mcp-token
-```
-
-`init.sh` creates them if missing. The front door reads all three at start
-and keeps them in memory (the passwords hashed), so a change needs
+`init.sh` creates them if missing. The front door reads both at start and
+keeps them in memory, so a change needs
 `podman restart gadget-monitor-front`. To register a service (C10):
 
 ```bash

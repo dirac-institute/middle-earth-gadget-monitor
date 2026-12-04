@@ -103,7 +103,7 @@ This section is word-for-word identical in the service VM plan and the gadget VM
 
 ### C1. Endpoint
 
-Clients send `POST https://gadget.astro.washington.edu/insert/jsonline`. The gadget VM's reverse proxy terminates TLS and forwards to the gadget's front door on `127.0.0.1:8080`. Only `POST` is accepted on this path. Clients send no query string; the front door discards any it receives.
+Clients send `POST https://gadget.astro.washington.edu/insert/jsonline`. The gadget VM's reverse proxy terminates TLS and forwards to `127.0.0.1:8080`, where the SAML gate passes this path, without a login, to the gadget's front door. Only `POST` is accepted on this path. Clients send no query string; the front door discards any it receives.
 
 ### C2. Authentication
 

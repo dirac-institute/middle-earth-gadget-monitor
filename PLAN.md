@@ -120,13 +120,16 @@ Where the build differs from the original plan:
   backed up**: the shire budget below is spent on the metrics, and the service
   VMs keep 30 days of raw files. Its health is about 4 series per service
   plus 8.
-- **Added after the plan: a SAML gate** (#64), built but not yet in the
-  traffic path (front sends it only `/saml/`). `saml/` is Apache with mod_auth_mellon: UW NetID login, then
-  first-match allow/deny rules per path (`saml/rules.conf`), proxying to one
-  upstream (Grafana) with the user in `X-Remote-User`. Authorization lives
-  there rather than in Grafana because more than Grafana will be behind
-  the site (#63). It waits on registering the site with UW's IdP; see
-  `saml/README.md`.
+- **Added after the plan: a SAML gate** (#64), the way in: it owns
+  `127.0.0.1:8080` and passes front what its rules allow. `saml/` is Apache
+  with mod_auth_mellon: UW NetID login, then first-match allow/deny rules
+  per path (`saml/rules.conf`), with the user in `X-Remote-User`. Grafana
+  trusts that header (auth proxy) for who is in the Logs organization, who
+  sees the Users (admin) dashboard and who is an admin; the lists of NetIDs
+  are in `compose.yaml` (`x-access`). The reports need a NetID on a list
+  instead of a shared password; the MCP servers and log ingestion keep
+  their own credentials. Logins work once the site is registered with UW's
+  IdP; see `saml/README.md`.
 - **The VM reboot test has not been run.** It would end the session doing
   the build. `kill -9` of a container was verified to restart it.
 
@@ -380,7 +383,6 @@ A missing data point then always comes with a reason you can see.
   backup/daily/...                     same layout, refreshed from latest once a day
   secrets/grafana-admin-password       0600
   secrets/logs-ingest.htpasswd         0600, one bcrypt entry per service VM
-  secrets/logs-reports-password        0600, plaintext, user "reports" on /reports/
   secrets/logs-mcp-token               0600, plaintext hex, the logs MCP server (MCP.md)
 ```
 

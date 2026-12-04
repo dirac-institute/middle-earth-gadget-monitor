@@ -9,7 +9,6 @@ into the containers that need them.
 | SSH private key | `/service/shire/astro-gadget-ssh-key.key` | collector | infrastructure |
 | Grafana admin password | `/service/shire/gadget-monitor/secrets/grafana-admin-password` | grafana | `init.sh`, if missing |
 | Log senders (one bcrypt entry per service VM) | `/service/shire/gadget-monitor/secrets/logs-ingest.htpasswd` | front | `init.sh` (empty); `tools/logs_ingest_user.sh` |
-| Report password, user `reports` (plaintext) | `/service/shire/gadget-monitor/secrets/logs-reports-password` | front | `init.sh`, if missing |
 | Logs MCP token (plaintext hex) | `/service/shire/gadget-monitor/secrets/logs-mcp-token` | front | `init.sh`, if missing |
 | SAML gate key and certificate | `/service/shire/gadget-monitor/secrets/saml-sp.{key,crt}` | saml | `tools/saml_sp_key.sh`, once |
 
@@ -80,22 +79,23 @@ There are two kinds (README.md, "Logs"):
   password of its own. Only the bcrypt hash is kept here;
   `tools/logs_ingest_user.sh add` prints the password once, for the
   service's owner, who keeps it in their service's own secrets on shire.
-- **For people: plaintext.** The password of the GoAccess reports (user
-  `reports`) and the token of the logs MCP server (`MCP.md`) are stored as
-  they are, so that anyone who can become the service account can read them
-  and hand them to whoever needs access:
+- **For people: plaintext.** The token of the logs MCP server (`MCP.md`)
+  is stored as it is, so that anyone who can become the service account can
+  read it and hand it to whoever needs access:
 
   ```bash
-  sudo -u astro-gadget cat /service/shire/gadget-monitor/secrets/logs-reports-password
   sudo -u astro-gadget cat /service/shire/gadget-monitor/secrets/logs-mcp-token
   ```
 
-  To change one, write a new value (`MCP.md` has a one-liner) and restart
+  (The GoAccess reports used to have a plaintext password too,
+  `logs-reports-password`. They need a UW NetID on a list now
+  (`saml/README.md`), and the file, if it is still there, is unused.)
+
+  To change it, write a new value (`MCP.md` has a one-liner) and restart
   front. The token must be hex (32 to 128 digits), because it is written
   into httpd's configuration.
 
-The front door reads all three once, at start, into its tmpfs (memory): the
-ingest file as is, the reports password as a bcrypt hash, the token into
-its config. So a shire hang can't stall ingestion or Grafana, and a change
+The front door reads both once, at start, into its tmpfs (memory): the
+ingest file as is, the token into its config. So a shire hang can't stall ingestion or Grafana, and a change
 takes effect at `podman restart gadget-monitor-front` (the ingest tool does
 that). A secret it can't read refuses everyone on its paths.

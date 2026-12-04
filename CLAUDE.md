@@ -11,9 +11,11 @@ needed. `LOGS.md` is the reference for querying the web logs.
 
 - The production stack runs from `/root/middle-earth-gadget-monitor` (podman
   compose project `gadget-monitor`, containers `gadget-monitor-{front,vm,vl,
-  grafana,collector,goaccess,mcp-logs,backup,saml,service-vm}`). The front door
-  (Grafana, log ingestion, reports) is at `127.0.0.1:8080`, behind the VM's
-  reverse proxy at https://gadget.astro.washington.edu/.
+  grafana,collector,goaccess,mcp-logs,backup,saml,service-vm}`). The way in
+  is the SAML gate (UW NetID login) at `127.0.0.1:8080`, behind the VM's
+  reverse proxy at https://gadget.astro.washington.edu/; it passes requests
+  to front (Grafana, log ingestion, reports). Front is also on
+  `127.0.0.1:8083` without a login, for tools on this VM.
 - Container names and the project name are fixed, so
   `podman compose up -d --build --force-recreate` from **any** checkout of
   this repo (with a copy of `.env`) replaces the live containers. That is how
