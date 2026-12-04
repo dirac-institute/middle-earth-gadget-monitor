@@ -1,0 +1,23 @@
+# Directories tracked by disk-tracker (disk_tracker/, README.md "Disk tracker").
+#
+# Each target is one directory tree on one host, scanned about once a day
+# over SSH with the collector's key. `name` names the database
+# (<name>.sqlite) and the `target` label on gadget_disk_tracker_* metrics.
+# Mount points under `root` are not crossed. Optional: `threads` (parallel
+# lstat calls on the host, default 32) and `interval_hours` (default 24).
+#
+# How the walker runs on the host, `via`:
+#   "ssh" (the default): over SSH as `user`, so directories that user can't
+#       list are recorded with their error and their contents aren't counted;
+#   "server": through the walker server on the host (disk_tracker/server/,
+#       run by root there), which can list everything. `server` is its
+#       host:port, default `address`:9120. README.md, "Walker server".
+
+[[target]]
+name = "shire"
+address = "shire.astro.washington.edu"
+user = "astro-gadgetmon"
+root = "/astro/store/shire"
+# The walker server runs on shire (README.md, "Walker server"): private
+# directories are counted.
+via = "server"

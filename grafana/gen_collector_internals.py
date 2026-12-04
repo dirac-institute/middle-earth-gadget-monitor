@@ -59,8 +59,9 @@ def state_timeline(title, grid, targets, desc, on, off):
                  color={"mode": "thresholds"},
                  thresholds={"mode": "absolute", "steps": [{"color": CRIT, "value": None}, {"color": GOOD, "value": 1}]})
 
-def stat(title, grid, targets, desc, unit, steps, decimals=None):
+def stat(title, grid, targets, desc, unit, steps, decimals=None, mappings=None):
     d = {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": steps}}
+    if mappings: d["mappings"] = mappings
     if decimals is not None: d["decimals"] = decimals
     return panel("stat", title, grid, targets, desc, unit, None, None,
                  {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False},
@@ -131,6 +132,33 @@ panels = [
     state_timeline("Logs probe", (12, 39, 12, 8),
         [target('max(gadget_logs_probe_success)', "VictoriaLogs")],
         "Whether the collector could query VictoriaLogs.", "OK", "FAIL"),
+    # The disk tracker writes once per scan (daily), hence last_over_time.
+    row("Disk tracker", 47),
+    stat("Last disk scan", (0, 48, 6, 4),
+        [target('time() - last_over_time(gadget_disk_tracker_last_success_timestamp_seconds[8d])', "{{target}}", instant=True)],
+        "Age of the newest complete disk-tracker scan of each target (README.md, 'Disk tracker'). Scans start about a day apart and take hours.",
+        "s", [{"color": GOOD, "value": None}, {"color": WARN, "value": 2 * 86400}, {"color": CRIT, "value": 3 * 86400}]),
+    stat("Disk scan running", (6, 48, 6, 4),
+        [target('last_over_time(gadget_disk_tracker_scan_running[8d])', "{{target}}", instant=True)],
+        "Whether a scan is in progress now. A deploy or restart stops a running scan; the container carries on with it when it starts, losing only the directory under the root it was in.",
+        None, [{"color": "text", "value": None}], mappings=[{"type": "value", "options": {
+            "1": {"text": "Scanning", "index": 0}, "0": {"text": "Idle", "index": 1}}}]),
+    stat("Disk scan duration", (12, 48, 6, 4),
+        [target('last_over_time(gadget_disk_tracker_scan_seconds[8d])', "{{target}}", instant=True)],
+        "Wall time of the last complete scan: walking the tree on the host, then building the database.",
+        "s", [{"color": "text", "value": None}]),
+    stat("Unreadable directories", (18, 48, 6, 4),
+        [target('last_over_time(gadget_disk_tracker_unreadable_dirs[8d])', "{{target}}", instant=True)],
+        "Directories the scan's login could not list in the last scan. What is in them is missing from every total.",
+        "short", [{"color": "text", "value": None}]),
+    ts("Disk scan elapsed time", (0, 52, 12, 8),
+       [target('gadget_disk_tracker_scan_elapsed_seconds', "{{target}}")],
+       "How long the running scan has taken so far, pushed every 5 minutes, counted from its start even across restarts. Each scan draws a ramp; its top is the scan's duration. A flat stretch is a scan stopped (a deploy) or failed and retried.",
+       "s"),
+    ts("Disk scan rate", (12, 52, 12, 8),
+       [target('rate(gadget_disk_tracker_scan_dirs_answered[20m])', "{{target}}")],
+       "Directories the walker answers per second during a scan, averaged over 20 minutes: what to watch when changing its threads in config/disk_tracker.toml. Cold metadata on the host's disks is much slower than a warm cache.",
+       "short"),
 ]
 
 dash = {
