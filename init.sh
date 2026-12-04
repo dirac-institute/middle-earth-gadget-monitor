@@ -145,7 +145,7 @@ echo "== Shire ($SHIRE_DIR) =="
 if ! as_svc 60 test -d /service/shire; then
     fatal "/service/shire is not reachable as $SVC_USER (missing, hung, or permission denied)"
 fi
-as_svc 60 mkdir -p "$SHIRE_DIR/backup" "$SHIRE_DIR/secrets"
+as_svc 60 mkdir -p "$SHIRE_DIR/backup" "$SHIRE_DIR/secrets" "$SHIRE_DIR/disk-tracker"
 as_svc 60 chmod 0700 "$SHIRE_DIR/secrets"
 
 PW_FILE="$SHIRE_DIR/secrets/grafana-admin-password"
