@@ -11,6 +11,7 @@ into the containers that need them.
 | Log senders (one bcrypt entry per service VM) | `/service/shire/gadget-monitor/secrets/logs-ingest.htpasswd` | front | `init.sh` (empty); `tools/logs_ingest_user.sh` |
 | Report password, user `reports` (plaintext) | `/service/shire/gadget-monitor/secrets/logs-reports-password` | front | `init.sh`, if missing |
 | Logs MCP token (plaintext hex) | `/service/shire/gadget-monitor/secrets/logs-mcp-token` | front | `init.sh`, if missing |
+| Disk walker key (hex) | `/service/shire/gadget-monitor/secrets/disk-walker-key` | disk-tracker; the walker server on shire (root, locally) | `init.sh`, if missing |
 
 ## Ownership and root_squash
 

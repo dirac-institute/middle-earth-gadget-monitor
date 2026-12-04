@@ -145,7 +145,7 @@ echo "== Shire ($SHIRE_DIR) =="
 if ! as_svc 60 test -d /service/shire; then
     fatal "/service/shire is not reachable as $SVC_USER (missing, hung, or permission denied)"
 fi
-as_svc 60 mkdir -p "$SHIRE_DIR/backup" "$SHIRE_DIR/secrets"
+as_svc 60 mkdir -p "$SHIRE_DIR/backup" "$SHIRE_DIR/secrets" "$SHIRE_DIR/disk-tracker"
 as_svc 60 chmod 0700 "$SHIRE_DIR/secrets"
 
 PW_FILE="$SHIRE_DIR/secrets/grafana-admin-password"
@@ -169,8 +169,9 @@ fi
 # The people-facing log credentials are plaintext, so whoever can become the
 # service account can read them and pass them on (SECRETS.md): the password
 # of the web reports, and the token of the logs MCP server (hex, as
-# front/entrypoint.sh requires).
-for f in logs-reports-password logs-mcp-token; do
+# front/entrypoint.sh requires). Also the disk tracker's key for its walker
+# server on shire (README.md, "Walker server"), hex too.
+for f in logs-reports-password logs-mcp-token disk-walker-key; do
     if as_svc 60 test -s "$SHIRE_DIR/secrets/$f"; then
         echo "  ok   $f present"
     else
