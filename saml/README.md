@@ -17,7 +17,8 @@ Access is decided in two places:
 
 - **Here, by path** (`rules.conf`): who may reach `/reports/`, which paths
   need no login (log ingestion, the MCP servers, `/api/health`), and that
-  everything else needs a UW NetID.
+  Grafana's paths, listed one by one, need a UW NetID. Anything not listed
+  is refused.
 - **In Grafana, by user**: Grafana trusts the `X-Remote-User` the gate
   sends (auth proxy) and creates each NetID as a Viewer on the first visit.
   Who is in the Logs organization, who sees the Users (admin) dashboard and
@@ -54,14 +55,20 @@ allow <regex> @<group> ...   the NetIDs in SAML_GROUP_<GROUP> (x-access)
 
 - The regex is matched against the request's path (no query string, after
   `%`-decoding), so anchor it with `^`. It can't contain spaces or `"`.
-- **The first rule that matches decides.** A path that no rule matches is
-  denied. By convention denies go at the top and broad allows at the bottom.
+- **The first rule that matches decides.**
+- **Every path is listed; nothing is allowed by default.** There is no
+  catch-all allow: `allow ^/ ...` is refused, and the bare root, Grafana's
+  home page, is its own rule (`^/$`). The file must end with `deny ^/`, so
+  the denial of everything not listed is written out where readers see it.
+  Grafana's paths are listed one by one; when a Grafana upgrade adds one,
+  it gets 403 and the gate's log shows which path to add.
 - The SAML endpoints under `/saml/` are always open.
 - A denied request gets 403. A request that needs a login and has none goes
   to UW's login page and comes back to the same URL. A logged-in NetID
   that isn't on a rule's list gets 403.
 - A mistake in the file (unknown action, a NetID that isn't one, a group
-  whose variable is unset or empty) stops the container at start, with the line number in `podman logs
+  whose variable is unset or empty, a missing final `deny ^/`) stops the
+  container at start, with the line number in `podman logs
   gadget-monitor-saml`, instead of running with half the rules.
 
 The rules are built into the image, so a change takes

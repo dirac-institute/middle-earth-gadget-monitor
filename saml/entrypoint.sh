@@ -63,7 +63,9 @@ unset cert
 # Each rule becomes a <LocationMatch>, written last rule first: Apache lets a
 # later section override an earlier one, so the first rule that matches wins.
 # A NetID becomes the user attribute's value by adding USER_SUFFIX; @name
-# stands for the NetIDs in $SAML_GROUP_NAME (compose.yaml, x-access).
+# stands for the NetIDs in $SAML_GROUP_NAME (compose.yaml, x-access). The
+# file must end with "deny ^/" and has no "allow ^/": every path is listed,
+# and the denial of the rest is written where readers see it.
 awk -v suffix="$USER_SUFFIX" '
 function fail(msg) {
     printf "gadget: %s line %d: %s\n", FILENAME, FNR, msg > "/dev/stderr"
@@ -82,6 +84,7 @@ NF == 0 { next }
         block = block "    MellonEnable off\n    Require all denied\n"
     } else if (action == "allow") {
         if (NF < 3) fail("allow needs bypass, all, or NetIDs after the regex")
+        if (re == "^/") fail("allow ^/ lets everything through; list the paths (the root alone is ^/$)")
         if (NF == 3 && $3 == "bypass") {
             block = block "    MellonEnable info\n    Require all granted\n"
         } else if (NF == 3 && $3 == "all") {
@@ -110,9 +113,14 @@ NF == 0 { next }
         fail("unknown action " action " (allow or deny)")
     }
     blocks[++n] = block "</LocationMatch>\n"
+    last = action " " re " " NF
 }
 END {
     if (bad) exit 1
+    if (last != "deny ^/ 2") {
+        printf "gadget: %s: the last rule must be \"deny ^/\", so a path no rule lists is refused\n", FILENAME > "/dev/stderr"
+        exit 1
+    }
     for (i = n; i >= 1; i--) printf "%s", blocks[i]
 }' "$RULES" > "$DST/rules.conf.tmp"
 mv -f "$DST/rules.conf.tmp" "$DST/rules.conf"

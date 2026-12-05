@@ -78,8 +78,13 @@ r = anon.get(GATE + "/api/user/orgs", headers={"X-Remote-User": "admin"})
 check("bypass: a spoofed X-Remote-User is dropped",
       r.status_code != 200 or "Main Org" not in r.text, f"{r.status_code} {r.text[:100]}")
 
+r = anon.get(GATE + "/", allow_redirects=False)
+check("all: the bare root needs a login", r.status_code in (302, 303), str(r.status_code))
+
 r = anon.get(GATE + "/nowhere-ruled", allow_redirects=False)
-check("all: an unknown path also needs a login", r.status_code in (302, 303), str(r.status_code))
+check("last rule: an unlisted path is 403 without a login", r.status_code == 403, str(r.status_code))
+r = anon.get(GATE + "/api/user/other", allow_redirects=False)
+check("last rule: an exact rule doesn't cover what is under it", r.status_code == 403, str(r.status_code))
 
 u1 = login("user1", "/api/user")
 r = u1.get(GATE + "/api/user", headers={"X-Remote-User": "admin"})
@@ -89,6 +94,11 @@ r = u1.get(GATE + "/api/dashboards/home")
 check("list: user1 isn't on /api/dashboards' list: 403", r.status_code == 403, str(r.status_code))
 r = u1.get(GATE + "/api/admin/settings")
 check("deny: /api/admin is 403 when logged in", r.status_code == 403, str(r.status_code))
+r = u1.get(GATE + "/")
+check("all: user1 reaches Grafana's home page at the bare root", r.status_code == 200 and "Grafana" in r.text,
+      f"{r.status_code} {r.text[:200]}")
+r = u1.get(GATE + "/nowhere-ruled")
+check("last rule: an unlisted path is 403 when logged in", r.status_code == 403, str(r.status_code))
 
 u2 = login("user2", "/api/dashboards/home")
 r = u2.get(GATE + "/api/dashboards/home")

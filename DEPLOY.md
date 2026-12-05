@@ -38,8 +38,9 @@ internals** shows an age under an hour.
 | File | Role |
 |---|---|
 | `service.conf` | Service account name, uid and gid (astro-gadget). The single source of truth; everything else reads it via `.env` |
-| `init.sh` | Host-level setup only: podman, the service account, SSH hardening, `/local` and shire directories, the Grafana admin password, `.env`, seeding/restoring local state, and (over SSH on arnor) the conda probe's environments |
+| `init.sh` | Host-level setup only: podman (and making its restart service wait for NFS at boot), the service account, SSH hardening, `/local` and shire directories, the Grafana admin password, `.env`, seeding/restoring local state, and (over SSH on arnor) the conda probe's environments |
 | `compose.yaml` | The eleven containers and their mounts |
+| `systemd/podman-restart.service.d/` | systemd drop-in that `init.sh` copies to `/etc/systemd/system/`, so the containers start only after the NFS mounts at boot (see "Boot order") |
 | `collector/` | Collector image: `collector.py` (VictoriaMetrics writer, SSH key, startup) and one module per kind of probe: `ssh_checks.py` (persistent SSH sessions, check scheduler), `ssh_login.py` (login probe), `websites.py` (website probe), `postgres.py` (PostgreSQL servers), `jupyterhub.py` (JupyterHubs), `service_vms.py` (service VM resources), `metrics_storage.py` (metrics database size and free space on `/local`), `logs.py` (log freshness per service, VictoriaLogs' counters); plus the agent, checks and config copied in |
 | `agent/agent.py` | Remote agent, sent to each target over the SSH session. Python 3.9, stdlib only |
 | `checks/*.sh` | One check per file (see README.md, "Adding a check") |
@@ -210,7 +211,43 @@ podman compose up -d
    temporary sender, `tests/contract_test.sh` passes (CLAUDE.md, "Testing").
    On Gadget collector internals, **Logs probe** is `OK`.
 9. Reboot the VM. Afterwards `podman ps` shows all eleven containers again,
-   because `podman-restart.service` is enabled by `init.sh`.
+   because `podman-restart.service` is enabled by `init.sh`, and
+   `journalctl -b` shows the NFS mounts mounted before `podman-restart`
+   started (see "Boot order" below).
+
+## Boot order
+
+`restart: unless-stopped` only brings the containers back after a reboot
+because `init.sh` enables `podman-restart.service`. By default that unit
+waits only for the network, not for NFS. Six containers (front, grafana, saml,
+collector, backup, disk-tracker) bind-mount paths on `/service/shire`. If
+one starts before the share is mounted, it fails; that fails the whole
+`podman-restart.service`, and systemd then kills the other containers'
+`conmon`, so podman loses track of them too. The monitoring would be down
+with nothing to raise an alarm. This happened on middle-earth-gpu after a
+reboot on 2026-11-19.
+
+So `init.sh` installs the repo's
+`systemd/podman-restart.service.d/10-wait-for-network-mounts.conf` as a
+drop-in at
+`/etc/systemd/system/podman-restart.service.d/10-wait-for-network-mounts.conf`.
+It orders the unit after `remote-fs.target`, which systemd reaches once every
+network mount in `/etc/fstab` is mounted, so it covers `/service/shire` and
+any other share without listing them. It is `Wants=`, not `Requires=`: if a
+mount fails, podman still tries to start the containers, as it would without
+the drop-in. `init.sh` stops if `systemctl show -p After
+podman-restart.service` doesn't list `remote-fs.target` afterwards. To change
+it, edit the file in the repo and re-run `init.sh`, not the copy under `/etc`.
+
+systemd leaves `nofail` and `noauto` fstab entries out of `remote-fs.target`,
+and doesn't know about shares mounted by autofs or by hand, so boot won't wait
+for those.
+
+If containers are missing after a boot, check
+`systemctl status podman-restart.service` and `journalctl -b -u podman-restart`.
+`journalctl -b` should show the NFS mounts (`service-shire.mount` and any
+others) mounted, and `Reached target remote-fs.target`, before
+`Starting podman-restart.service`.
 
 ## Troubleshooting
 
@@ -224,6 +261,7 @@ podman compose up -d
 | **Last backup** growing (Gadget collector internals) | `podman logs gadget-monitor-backup`. `REFUSED` explains itself; otherwise check that shire is mounted and writable by astro-gadget |
 | Grafana log says the Admin folder's permissions could not be set | The per-user dashboard may be visible to every viewer. Restart Grafana (`podman restart gadget-monitor-grafana`), or as an admin open the Admin folder, Permissions, and remove the Viewer and Editor roles |
 | UW's login page says the site isn't known, or the gate's log shows a signature error | The site isn't registered with UW's IdP yet, or UW changed its certificate: `saml/README.md`, "Registering with UW". Meanwhile `http://127.0.0.1:8083` on this VM has everything without a login |
+| A Grafana page is broken or empty, often after a Grafana upgrade, and the gate's log shows 403 for a path | Every path is listed in `saml/rules.conf` and the rest is denied, so a path Grafana started using isn't on the list yet. Add it to a Grafana rule there and run `podman compose up -d --build saml` |
 | Someone gets 403, or doesn't see the Logs organization or the Users (admin) dashboard | They aren't on the list in `compose.yaml` (`x-access`); `podman logs gadget-monitor-grafana` shows the lists as applied |
 | A service's **Time since last log record** keeps climbing | The service stopped sending. On its VM, `podman logs` of its logship container: `401` means its password (`tools/logs_ingest_user.sh list` here, its secret file there); connection errors, this VM or its proxy. Here, `podman logs gadget-monitor-front` shows each POST and its status |
 | Records sent but not in VictoriaLogs | **Log rows ingested and dropped** says why: `too_old`/`too_new` timestamps outside the window, `invalid_request` a line that isn't JSON. `podman logs gadget-monitor-vl` names the offending line |
@@ -239,5 +277,6 @@ podman compose up -d
   account with an NFS home on the targets. The persistent-session design
   exists because of that NFS home (see PLAN.md).
 - **If shire hangs while containers are starting** (for example at boot),
-  the containers that mount it (front, grafana, collector, backup) can't start
+  the containers that mount it (front, grafana, collector, backup,
+  disk-tracker) can't start
   until it recovers. Once running, only the backup container touches shire.
