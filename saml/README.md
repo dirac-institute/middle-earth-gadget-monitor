@@ -29,13 +29,19 @@ allow <regex> <netid> ...    only these NetIDs (they log in first)
 
 - The regex is matched against the request's path (no query string, after
   `%`-decoding), so anchor it with `^`. It can't contain spaces or `"`.
-- **The first rule that matches decides.** A path that no rule matches is
-  denied. By convention denies go at the top and broad allows at the bottom.
+- **The first rule that matches decides.**
+- **Every path is listed; nothing is allowed by default.** There is no
+  catch-all allow: `allow ^/ ...` is refused, and the bare root, Grafana's
+  home page, is its own rule (`^/$`). The file must end with `deny ^/`, so
+  the denial of everything not listed is written out where readers see it.
+  Grafana's paths are listed one by one; when a Grafana upgrade adds one,
+  it gets 403 and the gate's log shows which path to add.
 - The SAML endpoints under `/saml/` are always open.
 - A denied request gets 403. A request that needs a login and has none goes
   to UW's login page and comes back to the same URL. A logged-in NetID
   that isn't on a rule's list gets 403.
-- A mistake in the file (unknown action, a NetID that isn't one) stops the
+- A mistake in the file (unknown action, a NetID that isn't one, a missing
+  final `deny ^/`) stops the
   container at start, with the line number in `podman logs
   gadget-monitor-saml`, instead of running with half the rules.
 
@@ -140,20 +146,20 @@ only `/saml/`. The cut-over puts the gate in front of front:
    `127.0.0.1:8080` from `front` to `saml` (`"127.0.0.1:8080:8080"`, and
    drop front's `ports:` so the gate is the only way in), and set
    `SAML_UPSTREAM: http://front:8080`. In `rules.conf`, keep the site open
-   and put one test path behind the login:
+   and put one test path behind the login: add these at the top, and change
+   `all` to `bypass` on the Grafana rules for now:
    ```
-   allow ^/api/health$  bypass
-   allow ^/api/user$    all
-   allow ^/             bypass
+   allow ^/api/user$                 all
+   allow ^/(insert|mcp|reports)(/|$) bypass
    ```
    Deploy, open <https://gadget.astro.washington.edu/api/user>: UW's login
    page, then Grafana's answer. `podman logs gadget-monitor-saml` shows your
    NetID on that request.
-2. **Close it.** Change the last rule to `all` (or lists of NetIDs, and
-   denies) and run `podman compose up -d --build saml`. Keep `bypass` rules
-   for the paths front guards itself: `^/insert/` (the service VMs log in
-   with their own passwords), and `^/mcp` and `^/reports/` until #65 moves
-   them to NetIDs.
+2. **Close it.** Put the Grafana rules back to `all` (or lists of NetIDs),
+   drop the `^/api/user$` line and run `podman compose up -d --build saml`.
+   Keep the `bypass` rule for the paths front guards itself: `/insert/` (the
+   service VMs log in with their own passwords), and `/mcp` and `/reports/`
+   until #65 moves them to NetIDs.
 
 ## Testing
 
