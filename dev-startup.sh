@@ -30,10 +30,8 @@ if [ ! -s "$DEV/shire/secrets/grafana-admin-password" ]; then
     (umask 077; echo admin > "$DEV/shire/secrets/grafana-admin-password")
 fi
 [ -e "$DEV/shire/secrets/logs-ingest.htpasswd" ] || (umask 077; : > "$DEV/shire/secrets/logs-ingest.htpasswd")
-for f in logs-reports-password logs-mcp-token; do
-    [ -s "$DEV/shire/secrets/$f" ] ||
-        (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$DEV/shire/secrets/$f")
-done
+[ -s "$DEV/shire/secrets/logs-mcp-token" ] ||
+    (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$DEV/shire/secrets/logs-mcp-token")
 [ -e "$DEV/ssh-key" ] || (umask 077; : > "$DEV/ssh-key")
 
 export SVC_USER="$SVC_USER"
@@ -46,5 +44,6 @@ export GADGET_SSH_KEY="$DEV/ssh-key"
 
 docker compose up -d --build --force-recreate
 echo
-echo "Running at http://localhost:8080/  (admin password: admin)"
+# 8080 is the SAML gate, which needs UW's IdP; front on 8083 needs no login.
+echo "Running at http://localhost:8083/  (admin password: admin)"
 echo "Stop with: docker compose down"

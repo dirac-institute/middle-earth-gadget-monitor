@@ -9,6 +9,8 @@ FROM docker.io/grafana/grafana:13.2.7
 # time; the entrypoint copies it there.
 ARG VL_PLUGIN_VERSION=0.34.0
 USER root
+# jq: the entrypoint reads Grafana's API answers with it (access lists).
+RUN apk add --no-cache jq
 RUN mkdir /usr/share/grafana/gadget-plugins && \
     grafana cli --pluginsDir /usr/share/grafana/gadget-plugins \
         plugins install victoriametrics-logs-datasource ${VL_PLUGIN_VERSION} && \

@@ -1,20 +1,45 @@
 # The SAML gate
 
-A reverse proxy that logs people in with their UW NetID (SAML, through UW's
-IdP) and lets them through to **one** upstream by the rules in `rules.conf`.
-It's Apache with [mod_auth_mellon](https://github.com/latchset/mod_auth_mellon)
-(`httpd.conf`); authorization is decided here, not in Grafana. It does no
-routing between containers: what is behind it decides where a path goes.
+The way in to the site. A reverse proxy that logs people in with their UW
+NetID (SAML, through UW's IdP) and lets them through to **one** upstream,
+front, by the rules in `rules.conf`. It's Apache with
+[mod_auth_mellon](https://github.com/latchset/mod_auth_mellon)
+(`httpd.conf`). It does no routing between containers: front decides where
+a path goes.
 
 ```
-browser ──TLS──► VM's Apache ──► 127.0.0.1:8080 ──► saml ──► upstream (grafana:3000 today)
+browser ──TLS──► VM's Apache ──► 127.0.0.1:8080 ──► saml ──► front ──► grafana, /reports/, /mcp, /insert/
                                                      │
                                                      └──► idp.u.washington.edu (browser redirects only)
 ```
 
-**Today it is not in the traffic path.** It runs on `127.0.0.1:8082`; the
-site still goes straight to Grafana on 8080. Putting it in front is the
-cut-over below, after the site is registered with UW.
+Access is decided in two places:
+
+- **Here, by path** (`rules.conf`): who may reach `/reports/`, which paths
+  need no login (log ingestion, the MCP servers, `/api/health`), and that
+  Grafana's paths, listed one by one, need a UW NetID. Anything not listed
+  is refused.
+- **In Grafana, by user**: Grafana trusts the `X-Remote-User` the gate
+  sends (auth proxy) and creates each NetID as a Viewer on the first visit.
+  Who is in the Logs organization, who sees the Users (admin) dashboard and
+  who is a Grafana admin is set by `grafana/entrypoint.sh` on every start.
+  Paths can't express these: Grafana's API is the same for every
+  organization and dashboard.
+
+Both take their lists of NetIDs from `compose.yaml` (`x-access`), so each
+list is written once:
+
+| List | Gives |
+|---|---|
+| `logs` | `/reports/` (rule `@logs`), and Editor in Grafana's Logs organization (Explore on the raw web logs) |
+| `users-dashboard` | View on Grafana's Admin folder, which holds the Users (admin) dashboard |
+| `grafana-admins` | Grafana server admin, and Admin of both organizations |
+
+To change one, edit `compose.yaml` and run
+`podman compose up -d saml grafana`. Grafana adds and removes people to
+match the lists at start (its log says what it did); someone who has
+logged in keeps their Grafana account, as a plain Viewer, when taken off a
+list.
 
 ## Rules
 
@@ -25,6 +50,7 @@ deny  <regex>                nobody
 allow <regex> bypass         anyone, no login
 allow <regex> all            anyone who logs in with a UW NetID
 allow <regex> <netid> ...    only these NetIDs (they log in first)
+allow <regex> @<group> ...   the NetIDs in SAML_GROUP_<GROUP> (x-access)
 ```
 
 - The regex is matched against the request's path (no query string, after
@@ -40,8 +66,8 @@ allow <regex> <netid> ...    only these NetIDs (they log in first)
 - A denied request gets 403. A request that needs a login and has none goes
   to UW's login page and comes back to the same URL. A logged-in NetID
   that isn't on a rule's list gets 403.
-- A mistake in the file (unknown action, a NetID that isn't one, a missing
-  final `deny ^/`) stops the
+- A mistake in the file (unknown action, a NetID that isn't one, a group
+  whose variable is unset or empty, a missing final `deny ^/`) stops the
   container at start, with the line number in `podman logs
   gadget-monitor-saml`, instead of running with half the rules.
 
@@ -63,14 +89,18 @@ lets a later matching section override an earlier one. The default
 - The usual `X-Forwarded-For`, `X-Forwarded-Host`; `Host` is passed as it
   came.
 
-Grafana ignores `X-Remote-User` as configured today: everyone it sees is
-still an anonymous Viewer, and the admin still logs in with the password.
-To have Grafana know who people are, turn on its
+Front passes the header on, and Grafana's
 [auth proxy](https://grafana.com/docs/grafana/latest/setup-grafana/configure-access/configure-authentication/auth-proxy/)
-(`GF_AUTH_PROXY_ENABLED=true`, `GF_AUTH_PROXY_HEADER_NAME=X-Remote-User`,
-`GF_AUTH_PROXY_AUTO_SIGN_UP=true`). Do that only once the gate is the
-only way in to Grafana, since the header is then trusted as is; that is
-what `test/run.sh` does.
+trusts it (`GF_AUTH_PROXY_*` in `compose.yaml`). That is safe because
+nothing from outside reaches Grafana except through the gate, or through
+front's port for this VM's tools (`127.0.0.1:8083`), which drops the
+header. A request without it, such as `/api/health` or one on 8083, is
+Grafana's anonymous Viewer.
+
+The `admin` password login can't be used from a browser through the gate:
+Grafana takes the header's user over a login. Administer Grafana as a NetID
+on the `grafana-admins` list; `admin` and its password stay for the API and
+for 8083.
 
 ## Endpoints
 
@@ -88,7 +118,8 @@ From `compose.yaml` (environment of the `saml` service):
 | Variable | Default | What |
 |---|---|---|
 | `SAML_BASE_URL` | (required) | The site's public URL, `https://${SVC_FQDN}`. The IdP sends the browser back to `<this>/saml/postResponse` |
-| `SAML_UPSTREAM` | `http://grafana:3000` | Where allowed requests go |
+| `SAML_UPSTREAM` | `http://grafana:3000` | Where allowed requests go; `http://front:8080` in `compose.yaml` |
+| `SAML_GROUP_<NAME>` | (none) | The NetIDs `@<name>` stands for in the rules, space-separated. `compose.yaml` sets `SAML_GROUP_LOGS` from `x-access` |
 | `SAML_USER_ATTRIBUTE` | `urn:oid:1.3.6.1.4.1.5923.1.1.1.6` | The SAML attribute that names the user (eduPersonPrincipalName) |
 | `SAML_USER_SUFFIX` | `@washington.edu` | Added to each NetID in `rules.conf` to match that attribute |
 | `SAML_SECURE_COOKIE` | `On` | The session cookie is HTTPS-only. `Off` only for the test on plain HTTP |
@@ -126,40 +157,24 @@ maintainer, who has a NetID and is a contact for the host name:
 4. **Attributes**: the gate needs eduPersonPrincipalName
    (`urn:oid:1.3.6.1.4.1.5923.1.1.1.6`). Check in the registry that it is
    released to this SP, and request it there if not. Nothing else is needed.
-5. **Try a login**: open
-   <https://gadget.astro.washington.edu/saml/login?ReturnTo=/>. You should
-   get UW's login page, then land on Grafana; `podman logs
-   gadget-monitor-saml` shows the `POST /saml/postResponse` with a 303.
-   Grafana doesn't see the login yet: only `/saml/` goes through the gate
-   until the cut-over.
+5. **Try a login**: open <https://gadget.astro.washington.edu/>. You should
+   get UW's login page, then land on Grafana signed in as your NetID;
+   `podman logs gadget-monitor-saml` shows the `POST /saml/postResponse`
+   with a 303.
 
 These steps are what UW's SAML set-up generally looks like; UW's
 documentation now lives in UW Connect and couldn't be read from this VM,
 so check the registry's own instructions as you go.
 
-## Cut-over: putting the gate in front
+## Until UW knows the site
 
-Today front (`front/httpd.conf`) owns `127.0.0.1:8080` and sends the gate
-only `/saml/`. The cut-over puts the gate in front of front:
-
-1. **Try it with the site still open.** In `compose.yaml`, move
-   `127.0.0.1:8080` from `front` to `saml` (`"127.0.0.1:8080:8080"`, and
-   drop front's `ports:` so the gate is the only way in), and set
-   `SAML_UPSTREAM: http://front:8080`. In `rules.conf`, keep the site open
-   and put one test path behind the login: add these at the top, and change
-   `all` to `bypass` on the Grafana rules for now:
-   ```
-   allow ^/api/user$                 all
-   allow ^/(insert|mcp|reports)(/|$) bypass
-   ```
-   Deploy, open <https://gadget.astro.washington.edu/api/user>: UW's login
-   page, then Grafana's answer. `podman logs gadget-monitor-saml` shows your
-   NetID on that request.
-2. **Close it.** Put the Grafana rules back to `all` (or lists of NetIDs),
-   drop the `^/api/user$` line and run `podman compose up -d --build saml`.
-   Keep the `bypass` rule for the paths front guards itself: `/insert/` (the
-   service VMs log in with their own passwords), and `/mcp` and `/reports/`
-   until #65 moves them to NetIDs.
+With the gate in front, nobody can open Grafana or the reports until the
+registration above is done: UW's IdP refuses logins for a site it doesn't
+know. The `bypass` paths (log ingestion, the MCP servers, `/api/health`,
+`/saml/metadata`) work regardless, and on this VM front's
+`http://127.0.0.1:8083` has everything without a login. So register first,
+then deploy this; or deploy, register (the metadata URL works), and live
+with the site being closed in between.
 
 ## Testing
 
@@ -167,7 +182,7 @@ only `/saml/`. The cut-over puts the gate in front of front:
 image, starts a test IdP (SimpleSAMLphp, users `user1` and `user2`) and an
 empty Grafana with auth proxy on, puts the gate between them on a scratch
 podman network with `test/rules.conf`, and logs in as a browser would
-(`test/flow.py`). It checks each kind of rule, that a spoofed
+(`test/flow.py`). It checks each kind of rule (a `@group` among them), that a spoofed
 `X-Remote-User` is dropped, Grafana Live's WebSocket, and logout. It uses
 ports 8091 and 8092 on 127.0.0.1 and removes everything at the end; the
 live stack isn't touched.
