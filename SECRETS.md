@@ -11,6 +11,7 @@ into the containers that need them.
 | Log senders (one bcrypt entry per service VM) | `/service/shire/gadget-monitor/secrets/logs-ingest.htpasswd` | front | `init.sh` (empty); `tools/logs_ingest_user.sh` |
 | Report password, user `reports` (plaintext) | `/service/shire/gadget-monitor/secrets/logs-reports-password` | front | `init.sh`, if missing |
 | Logs MCP token (plaintext hex) | `/service/shire/gadget-monitor/secrets/logs-mcp-token` | front | `init.sh`, if missing |
+| SAML gate key and certificate | `/service/shire/gadget-monitor/secrets/saml-sp.{key,crt}` | saml | `tools/saml_sp_key.sh`, once |
 | Disk walker key (hex) | `/service/shire/gadget-monitor/secrets/disk-walker-key` | disk-tracker; the walker server on shire (root, locally) | `init.sh`, if missing |
 
 ## Ownership and root_squash
@@ -57,6 +58,20 @@ To change it, write the new password to the file and run
 
 Anonymous visitors get read-only access (Viewer). The admin account is for
 editing datasources, users and settings.
+
+## The SAML gate's key
+
+`saml-sp.key` and `saml-sp.crt` are the SAML gate's own key pair
+(`saml/README.md`): it signs its login requests with the key, and UW's IdP
+encrypts the logins it sends back to the certificate. The certificate is
+self-signed, which is normal for SAML: it's trusted because it's in the
+metadata registered with UW, so **a new key means updating that
+registration**. `sudo tools/saml_sp_key.sh` makes the pair once and refuses
+to replace it.
+
+The gate copies both into its own `/dev/shm` at start. Without them it runs
+with a throwaway pair and says so in its log: paths the rules leave open
+work, logins don't.
 
 ## The log credentials
 

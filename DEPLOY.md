@@ -23,7 +23,7 @@ sudo ./init.sh --fresh
 Then verify:
 
 ```bash
-podman ps                                   # ten gadget-monitor-* containers, Up
+podman ps                                   # eleven gadget-monitor-* containers, Up
 podman logs gadget-monitor-collector        # "<host>: agent up ..." for arnor, gondor, shire
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/   # 200
 ```
@@ -38,7 +38,7 @@ internals** shows an age under an hour.
 |---|---|
 | `service.conf` | Service account name, uid and gid (astro-gadget). The single source of truth; everything else reads it via `.env` |
 | `init.sh` | Host-level setup only: podman (and making its restart service wait for NFS at boot), the service account, SSH hardening, `/local` and shire directories, the Grafana admin password, `.env`, seeding/restoring local state, and (over SSH on arnor) the conda probe's environments |
-| `compose.yaml` | The ten containers and their mounts |
+| `compose.yaml` | The eleven containers and their mounts |
 | `systemd/podman-restart.service.d/` | systemd drop-in that `init.sh` copies to `/etc/systemd/system/`, so the containers start only after the NFS mounts at boot (see "Boot order") |
 | `collector/` | Collector image: `collector.py` (VictoriaMetrics writer, SSH key, startup) and one module per kind of probe: `ssh_checks.py` (persistent SSH sessions, check scheduler), `ssh_login.py` (login probe), `websites.py` (website probe), `postgres.py` (PostgreSQL servers), `jupyterhub.py` (JupyterHubs), `service_vms.py` (service VM resources), `metrics_storage.py` (metrics database size and free space on `/local`), `logs.py` (log freshness per service, VictoriaLogs' counters); plus the agent, checks and config copied in |
 | `agent/agent.py` | Remote agent, sent to each target over the SSH session. Python 3.9, stdlib only |
@@ -57,9 +57,10 @@ internals** shows an age under an hour.
 | `goaccess/` | GoAccess image: `reports.sh`, the per-service report loop and `rebuild` |
 | `LOGS.md`, `.mcp.json` | Querying the logs (and the contract with the service VMs); the MCP server registered for Claude Code |
 | `tests/` | `contract_test.sh` and its fixture: the log pipeline against the contract |
+| `saml/` | SAML gate image: UW NetID login and per-path rules (`rules.conf`) in front of Grafana; not yet in the traffic path. See `saml/README.md` |
 | `backup/` | Backup image: `backup-loop.sh` (scheduler), `backup-once.sh`, `restore.sh`, vmbackup/vmrestore binaries |
 | `dev-startup.sh` | Local development with Docker |
-| `tools/` | Checking dashboards from the VM: `panel_data.py` (what each panel would draw, as text), `screenshot.sh` (PNG of a panel or dashboard); `logs_ingest_user.sh` (log senders). Not deployed; see README.md, "Checking a dashboard" |
+| `tools/` | Checking dashboards from the VM: `panel_data.py` (what each panel would draw, as text), `screenshot.sh` (PNG of a panel or dashboard); `logs_ingest_user.sh` (log senders), `saml_sp_key.sh` (the SAML gate's key, once). Not deployed; see README.md, "Checking a dashboard", and `saml/README.md` |
 
 ## Containers
 
@@ -70,13 +71,14 @@ internals** shows an age under an hour.
 | `gadget-monitor-vl` | `victoriametrics/victoria-logs` (pinned) | `/local/gadget-monitor/vl` | compose network only |
 | `gadget-monitor-grafana` | built from `grafana/` | `/local/gadget-monitor/grafana` | compose network (through front) |
 | `gadget-monitor-goaccess` | built from `goaccess/` | `/local/gadget-monitor/goaccess` | compose network |
+| `gadget-monitor-saml` | built from `saml/` | none (its SP key is copied to `/dev/shm` at start) | `127.0.0.1:8082`; front sends it `/saml/` |
 | `gadget-monitor-mcp-logs` | `victoriametrics/mcp-victorialogs` (pinned) | none | `127.0.0.1:8081` |
 | `gadget-monitor-collector` | built from `collector/Dockerfile` | none (the SSH key is copied to its tmpfs at start) | outbound SSH |
 | `gadget-monitor-backup` | built from `backup/` | `/local/gadget-monitor`, shire `backup/` | compose network |
 | `gadget-monitor-disk-tracker` | built from `disk_tracker/Dockerfile` | shire `disk-tracker/` | outbound SSH (or to the walker server on shire, port 9120), compose network |
 | `gadget-monitor-service-vm` | built from `monitoring/` | none (the VM's `/` read-only at `/host`) | port 9110 on every interface |
 
-All ten run as astro-gadget (uid 1734450). That is required to read the
+All eleven run as astro-gadget (uid 1734450). That is required to read the
 secrets and write the backups on shire, which is exported with
 `root_squash`.
 
@@ -169,7 +171,7 @@ podman compose up -d
 
 ## Verifying a deployment
 
-1. `podman ps`: ten containers `Up`. Run it again a minute later and check
+1. `podman ps`: eleven containers `Up`. Run it again a minute later and check
    the uptimes haven't reset.
 2. `podman logs gadget-monitor-collector`: `agent up` for every host, with
    no repeated `connect failed`.
@@ -204,7 +206,7 @@ podman compose up -d
    read). `https://<host>/mcp` answers 404 without the token. With a
    temporary sender, `tests/contract_test.sh` passes (CLAUDE.md, "Testing").
    On Gadget collector internals, **Logs probe** is `OK`.
-9. Reboot the VM. Afterwards `podman ps` shows all ten containers again,
+9. Reboot the VM. Afterwards `podman ps` shows all eleven containers again,
    because `podman-restart.service` is enabled by `init.sh`, and
    `journalctl -b` shows the NFS mounts mounted before `podman-restart`
    started (see "Boot order" below).
@@ -213,7 +215,7 @@ podman compose up -d
 
 `restart: unless-stopped` only brings the containers back after a reboot
 because `init.sh` enables `podman-restart.service`. By default that unit
-waits only for the network, not for NFS. Five containers (front, grafana,
+waits only for the network, not for NFS. Six containers (front, grafana, saml,
 collector, backup, disk-tracker) bind-mount paths on `/service/shire`. If
 one starts before the share is mounted, it fails; that fails the whole
 `podman-restart.service`, and systemd then kills the other containers'

@@ -11,6 +11,9 @@
 #   goaccess         a traffic report per service from those logs, at /reports/
 #   mcp-logs         MCP server for querying those logs (front /mcp, 127.0.0.1:8081)
 #   grafana          dashboards, reached through front
+#   saml             UW NetID login in front of Grafana, on 127.0.0.1:8082;
+#                    front sends it /saml/ only, until the cut-over
+#                    (saml/README.md)
 #   collector        runs checks on the targets over persistent SSH sessions
 #   backup           hourly/daily backups of local state to /service/shire
 #   disk-tracker     daily scan of who uses the space on shire's big disks
@@ -143,6 +146,27 @@ services:
     volumes:
       - "${GADGET_LOCAL_DIR}/grafana:/var/lib/grafana:z"
       - "${GADGET_SHIRE_DIR}/secrets:/run/secrets/grafana:ro"
+    restart: unless-stopped
+    labels:
+      idac.service: gadget-monitor
+
+  # Logs people in with their UW NetID (SAML) and passes them on to Grafana
+  # by the rules in saml/rules.conf. Until the cut-over in saml/README.md it
+  # is only reachable on the VM itself, on its own port.
+  saml:
+    build:
+      context: saml
+    image: localhost/gadget-monitor/saml:latest
+    container_name: gadget-monitor-saml
+    user: "${SVC_UID}:${SVC_GID}"
+    environment:
+      SAML_BASE_URL: "https://${SVC_FQDN}"
+      SAML_UPSTREAM: http://grafana:3000
+    volumes:
+      # The SP key and certificate, read into /dev/shm at start.
+      - "${GADGET_SHIRE_DIR}/secrets:/run/secrets/saml:ro"
+    ports:
+      - "127.0.0.1:8082:8080"
     restart: unless-stopped
     labels:
       idac.service: gadget-monitor

@@ -24,6 +24,7 @@ Apache logs here, for traffic reports and queries (see "Logs" below).
 | `LOGS.md` | Querying the service VMs' web logs (LogsQL, MCP, Grafana), and the interface contract with the service VMs |
 | `PLAN.md` | Design: why the pieces are shaped the way they are, and the size budget |
 | `CLAUDE.md` | Notes for coding agents: testing against the live stack, what never to deploy live, GitHub rules |
+| `saml/README.md` | The SAML gate: UW NetID login and per-path rules in front of Grafana, registering with UW, the cut-over |
 | `monitoring/README.md` | The service VM monitor container (a VM's CPU, memory and disks), and how to add it to another service's repo |
 | `nightly/README.md` | Nightly agent that works open issues into PRs, one session per issue: setup, watching a session (`claude attach`), logs |
 

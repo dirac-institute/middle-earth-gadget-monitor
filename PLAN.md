@@ -120,6 +120,13 @@ Where the build differs from the original plan:
   backed up**: the shire budget below is spent on the metrics, and the service
   VMs keep 30 days of raw files. Its health is about 4 series per service
   plus 8.
+- **Added after the plan: a SAML gate** (#64), built but not yet in the
+  traffic path (front sends it only `/saml/`). `saml/` is Apache with mod_auth_mellon: UW NetID login, then
+  first-match allow/deny rules per path (`saml/rules.conf`), proxying to one
+  upstream (Grafana) with the user in `X-Remote-User`. Authorization lives
+  there rather than in Grafana because more than Grafana will be behind
+  the site (#63). It waits on registering the site with UW's IdP; see
+  `saml/README.md`.
 - **Added after the plan: disk tracker** (#53). A container that,
   once a day, scans `/astro/store/shire` on shire over SSH and keeps a
   SQLite database of space by directory and owner (README.md, "Disk

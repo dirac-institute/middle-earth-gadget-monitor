@@ -11,7 +11,7 @@ needed. `LOGS.md` is the reference for querying the web logs.
 
 - The production stack runs from `/root/middle-earth-gadget-monitor` (podman
   compose project `gadget-monitor`, containers `gadget-monitor-{front,vm,vl,
-  grafana,collector,goaccess,mcp-logs,backup,disk-tracker,service-vm}`). The front door
+  grafana,collector,goaccess,mcp-logs,backup,saml,disk-tracker,service-vm}`). The front door
   (Grafana, log ingestion, reports) is at `127.0.0.1:8080`, behind the VM's
   reverse proxy at https://gadget.astro.washington.edu/.
 - Container names and the project name are fixed, so
