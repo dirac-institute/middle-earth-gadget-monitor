@@ -84,57 +84,22 @@ systemctl enable --now podman-restart.service >/dev/null 2>&1 \
     && echo "podman-restart.service enabled" \
     || warn "could not enable podman-restart.service (containers won't restart at boot)"
 
-# Boot order. podman-restart.service starts the containers at boot but waits
-# only for the network, not for NFS. Five of the containers bind-mount paths
-# on /service/shire; if one starts before the share is mounted it fails,
-# which fails the whole unit, and systemd then kills the other containers'
-# conmon (this happened on middle-earth-gpu on 2026-11-19). So make it wait
-# for remote-fs.target, which is reached once every network mount in
-# /etc/fstab is mounted: not just /service/shire, but any other share.
-# Wants, not Requires: if a mount fails, podman still tries to start the
-# containers, as it would without this.
-BOOT_ORDER_DIR=/etc/systemd/system/podman-restart.service.d
-BOOT_ORDER_FILE="$BOOT_ORDER_DIR/10-wait-for-network-mounts.conf"
-want="# Written by init.sh in middle-earth-gadget-monitor; edit it there, not here.
-[Unit]
-Wants=remote-fs.target
-After=remote-fs.target"
-if [ "$(cat "$BOOT_ORDER_FILE" 2>/dev/null)" != "$want" ]; then
-    install -d -m 0755 "$BOOT_ORDER_DIR"
-    printf '%s\n' "$want" > "$BOOT_ORDER_FILE"
+# Boot order: make podman-restart.service wait for NFS mounts
+# (remote-fs.target), so containers don't start before /service/shire is
+# mounted. The drop-in's own comments explain why.
+BOOT_ORDER_SRC="$REPO_DIR/systemd/podman-restart.service.d/10-wait-for-network-mounts.conf"
+BOOT_ORDER_FILE=/etc/systemd/system/podman-restart.service.d/10-wait-for-network-mounts.conf
+# cmp -s: silent compare; only copy and reload when the content changed.
+# install -D creates the drop-in directory if it's missing.
+if ! cmp -s "$BOOT_ORDER_SRC" "$BOOT_ORDER_FILE"; then
+    install -D -m 0644 "$BOOT_ORDER_SRC" "$BOOT_ORDER_FILE"
     systemctl daemon-reload
     echo "  wrote $BOOT_ORDER_FILE"
 fi
+# Check systemd actually parsed and applied the drop-in.
 systemctl show -p After podman-restart.service | grep -qw 'remote-fs.target' \
     || fatal "podman-restart.service is not ordered after remote-fs.target; check $BOOT_ORDER_FILE"
 echo "  ok   podman-restart.service starts after network mounts (remote-fs.target)"
-
-# remote-fs.target doesn't wait for every network mount: systemd leaves out
-# ones marked nofail or noauto. Check each network mount in fstab is one it
-# waits for. An x-systemd.automount entry is fine either way: its automount
-# point is set up before local-fs.target, and reading under it waits for the
-# share to mount, so there we check the automount unit instead.
-# findmnt --fstab lists fstab entries; --raw escapes spaces in paths.
-fstab_mounts="$(findmnt --fstab --noheadings --raw -o TARGET,FSTYPE,OPTIONS || true)"
-while read -r target fstype options; do
-    [ -n "$target" ] || continue
-    # A network mount is one marked _netdev, or of a network filesystem type.
-    case ",$options," in
-        *,_netdev,*) ;;
-        *) case "$fstype" in
-               nfs|nfs4|cifs|smb3|ceph|glusterfs|fuse.sshfs) ;;
-               *) continue ;;  # a local filesystem
-           esac ;;
-    esac
-    suffix=mount
-    case ",$options," in *,x-systemd.automount,*) suffix=automount ;; esac
-    unit="$(systemd-escape --path --suffix="$suffix" "$target")"
-    if systemctl show -p Before "$unit" | grep -qE '\b(remote|local)-fs\.target\b'; then
-        echo "  ok   $target is mounted before podman starts containers"
-    else
-        warn "boot doesn't wait for $target (is it nofail or noauto in /etc/fstab?); containers using it may fail to start at boot"
-    fi
-done <<< "$fstab_mounts"
 
 # ── SSH hardening ───────────────────────────────────────────────────────────
 echo

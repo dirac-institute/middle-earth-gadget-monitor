@@ -39,6 +39,7 @@ internals** shows an age under an hour.
 | `service.conf` | Service account name, uid and gid (astro-gadget). The single source of truth; everything else reads it via `.env` |
 | `init.sh` | Host-level setup only: podman (and making its restart service wait for NFS at boot), the service account, SSH hardening, `/local` and shire directories, the Grafana admin password, `.env`, seeding/restoring local state, and (over SSH on arnor) the conda probe's environments |
 | `compose.yaml` | The ten containers and their mounts |
+| `systemd/podman-restart.service.d/` | systemd drop-in that `init.sh` copies to `/etc/systemd/system/`, so the containers start only after the NFS mounts at boot (see "Boot order") |
 | `collector/` | Collector image: `collector.py` (VictoriaMetrics writer, SSH key, startup) and one module per kind of probe: `ssh_checks.py` (persistent SSH sessions, check scheduler), `ssh_login.py` (login probe), `websites.py` (website probe), `postgres.py` (PostgreSQL servers), `jupyterhub.py` (JupyterHubs), `service_vms.py` (service VM resources), `metrics_storage.py` (metrics database size and free space on `/local`), `logs.py` (log freshness per service, VictoriaLogs' counters); plus the agent, checks and config copied in |
 | `agent/agent.py` | Remote agent, sent to each target over the SSH session. Python 3.9, stdlib only |
 | `checks/*.sh` | One check per file (see README.md, "Adding a check") |
@@ -220,26 +221,21 @@ one starts before the share is mounted, it fails; that fails the whole
 with nothing to raise an alarm. This happened on middle-earth-gpu after a
 reboot on 2026-11-19.
 
-So `init.sh` gives the unit a drop-in,
-`/etc/systemd/system/podman-restart.service.d/10-wait-for-network-mounts.conf`,
-that orders it after `remote-fs.target`. systemd reaches that target once
-every network mount in `/etc/fstab` is mounted, so it covers
-`/service/shire` and any other share without listing them. It is `Wants=`,
-not `Requires=`: if a mount fails, podman still tries to start the
-containers, as it would without the drop-in. `init.sh` stops if systemd
-didn't apply it.
+So `init.sh` installs the repo's
+`systemd/podman-restart.service.d/10-wait-for-network-mounts.conf` as a
+drop-in at
+`/etc/systemd/system/podman-restart.service.d/10-wait-for-network-mounts.conf`.
+It orders the unit after `remote-fs.target`, which systemd reaches once every
+network mount in `/etc/fstab` is mounted, so it covers `/service/shire` and
+any other share without listing them. It is `Wants=`, not `Requires=`: if a
+mount fails, podman still tries to start the containers, as it would without
+the drop-in. `init.sh` stops if `systemctl show -p After
+podman-restart.service` doesn't list `remote-fs.target` afterwards. To change
+it, edit the file in the repo and re-run `init.sh`, not the copy under `/etc`.
 
-`init.sh` then checks each network mount in `/etc/fstab` and warns about any
-that boot won't wait for:
-
-- **`nofail` or `noauto` mounts.** systemd leaves these out of
-  `remote-fs.target`. If `/service/shire` is one, ask IT to drop the option
-  or to make it `x-systemd.automount`.
-- **`x-systemd.automount` mounts are fine.** The automount point exists early
-  in boot, and reading under it waits until the share is mounted.
-
-Shares mounted some other way (by autofs, or by hand) are not in `/etc/fstab`,
-so neither the drop-in nor the check knows about them.
+systemd leaves `nofail` and `noauto` fstab entries out of `remote-fs.target`,
+and doesn't know about shares mounted by autofs or by hand, so boot won't wait
+for those.
 
 If containers are missing after a boot, check
 `systemctl status podman-restart.service` and `journalctl -b -u podman-restart`.
