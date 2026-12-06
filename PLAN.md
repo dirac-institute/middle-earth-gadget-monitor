@@ -136,7 +136,10 @@ Where the build differs from the original plan:
   root on shire with only `CAP_DAC_READ_SEARCH`, reached over TCP with a
   shared key instead of SSH. Per target; shire uses it.
 - **The VM reboot test has not been run.** It would end the session doing
-  the build. `kill -9` of a container was verified to restart it.
+  the build. `kill -9` of a container was verified to restart it. At boot,
+  `podman-restart.service` waits for the NFS mounts (#74; DEPLOY.md, "Boot
+  order"); that ordering was checked by stopping and restarting the unit
+  (with an NFS share unmounted, in an earlier test), not by a reboot.
 
 ## Requirements
 
