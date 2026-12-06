@@ -12,6 +12,8 @@ kind of probe lives in its own module:
   jupyterhub  whether each hub in config/jupyterhubs.toml answers, and how fast
   service_vms CPU, memory and disks of each VM in config/service_vms.toml
   storage     the size of the metrics database and the disk it lives on
+  logs        whether each service VM is still sending web server logs, and
+              the size of the logs database
 
 This module holds what they share: the VictoriaMetrics writer, the SSH key and
 ssh client arguments, and main(), which starts them all.
@@ -116,6 +118,7 @@ async def main():
     # Imported here, not at the top: they import from this module.
     import globus
     import jupyterhub
+    import logs
     import metrics_storage
     import postgres
     import service_vms
@@ -147,6 +150,7 @@ async def main():
     tasks += [asyncio.create_task(s.probe_loop())
               for s in sites + pg_servers + globus_nodes + hubs + vms]
     tasks.append(asyncio.create_task(metrics_storage.metrics_storage_loop(writer)))
+    tasks.append(asyncio.create_task(logs.logs_loop(writer)))
     await install_key()
     for h in hosts:
         for loop in (h.connection_loop, h.ping_loop, h.status_loop, h.schedule_loop):

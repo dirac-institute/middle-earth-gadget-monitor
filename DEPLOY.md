@@ -23,7 +23,7 @@ sudo ./init.sh --fresh
 Then verify:
 
 ```bash
-podman ps                                   # five gadget-monitor-* containers, Up
+podman ps                                   # ten gadget-monitor-* containers, Up
 podman logs gadget-monitor-collector        # "<host>: agent up ..." for arnor, gondor, shire
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/   # 200
 ```
@@ -37,9 +37,10 @@ internals** shows an age under an hour.
 | File | Role |
 |---|---|
 | `service.conf` | Service account name, uid and gid (astro-gadget). The single source of truth; everything else reads it via `.env` |
-| `init.sh` | Host-level setup only: podman, the service account, SSH hardening, `/local` and shire directories, the Grafana admin password, `.env`, and seeding/restoring local state |
-| `compose.yaml` | The five containers and their mounts |
-| `collector/` | Collector image: `collector.py` (VictoriaMetrics writer, SSH key, startup) and one module per kind of probe: `ssh_checks.py` (persistent SSH sessions, check scheduler), `ssh_login.py` (login probe), `websites.py` (website probe), `postgres.py` (PostgreSQL servers), `globus.py` (Globus Connect Server nodes), `jupyterhub.py` (JupyterHubs), `service_vms.py` (service VM resources), `metrics_storage.py` (metrics database size and free space on `/local`); plus the agent, checks and config copied in |
+| `init.sh` | Host-level setup only: podman (and making its restart service wait for NFS at boot), the service account, SSH hardening, `/local` and shire directories, the Grafana admin password, `.env`, seeding/restoring local state, and (over SSH on arnor) the conda probe's environments |
+| `compose.yaml` | The ten containers and their mounts |
+| `systemd/podman-restart.service.d/` | systemd drop-in that `init.sh` copies to `/etc/systemd/system/`, so the containers start only after the NFS mounts at boot (see "Boot order") |
+| `collector/` | Collector image: `collector.py` (VictoriaMetrics writer, SSH key, startup) and one module per kind of probe: `ssh_checks.py` (persistent SSH sessions, check scheduler), `ssh_login.py` (login probe), `websites.py` (website probe), `postgres.py` (PostgreSQL servers), `globus.py` (Globus Connect Server nodes), `jupyterhub.py` (JupyterHubs), `service_vms.py` (service VM resources), `metrics_storage.py` (metrics database size and free space on `/local`), `logs.py` (log freshness per service, VictoriaLogs' counters); plus the agent, checks and config copied in |
 | `agent/agent.py` | Remote agent, sent to each target over the SSH session. Python 3.9, stdlib only |
 | `checks/*.sh` | One check per file (see README.md, "Adding a check") |
 | `config/hosts.toml` | Hosts to monitor |
@@ -48,24 +49,35 @@ internals** shows an age under an hour.
 | `config/globus.toml` | Globus Connect Server nodes the collector probes from this VM (see README.md, "Globus Connect Server") |
 | `config/jupyterhubs.toml` | JupyterHubs the collector probes from this VM (see README.md, "JupyterHubs") |
 | `config/service_vms.toml` | Service VMs whose monitor the collector polls (see README.md, "Service VMs") |
+| `conda/` | Conda probe: `environment.yml`, `setup.sh` (builds a location, run by `init.sh`); the probe itself is `checks/conda.sh` |
 | `config/known_hosts` | Pinned SSH host keys for the targets |
-| `grafana/` | Grafana image: provisioned datasource and dashboards, entrypoint that syncs the admin password and locks the Admin folder, dashboard generators (`gen_hosts_overview.py`, `gen_websites.py`, `gen_postgres.py`, `gen_globus.py`, `gen_jupyterhub.py`, `gen_service_vms.py`, `gen_collector_internals.py`, `gen_metrics_storage.py`, `gen_nfs_server.py`, `gen_users.py`, sharing `user_usage.py`) |
+| `grafana/` | Grafana image: provisioned datasource and dashboards, entrypoint that syncs the admin password, locks the Admin folder and sets up the Logs organization, VictoriaLogs datasource plugin, dashboard generators (`gen_hosts_overview.py`, `gen_websites.py`, `gen_postgres.py`, `gen_globus.py`, `gen_jupyterhub.py`, `gen_service_vms.py`, `gen_collector_internals.py`, `gen_metrics_storage.py`, `gen_nfs_server.py`, `gen_users.py`, sharing `user_usage.py`) |
 | `monitoring/` | Service VM monitor image and its compose settings (`monitoring/compose.yaml`, pulled into `compose.yaml` with `extends`): this VM's CPU, memory and disks on port 9110. The same folder goes into other service repos; see `monitoring/README.md` |
+| `disk_tracker/` | Disk tracker image: `tracker.py` (daily incremental scan into one SQLite database per target, metrics), `walker.py` (sent to the host: stats the directories it is sent, lists the changed ones and lstats the files of the others; Python 3.9, stdlib only), `query.py` (asks a database); `server/` (the walker server, run as root on shire itself, not part of this stack); config in `config/disk_tracker.toml`. See README.md, "Disk tracker" |
+| `front/` | Front door image (httpd): `httpd.conf` routes Grafana, log ingestion and the reports; `entrypoint.sh` reads the log credentials off shire into its tmpfs |
+| `goaccess/` | GoAccess image: `reports.sh`, the per-service report loop and `rebuild` |
+| `LOGS.md`, `.mcp.json` | Querying the logs (and the contract with the service VMs); the MCP server registered for Claude Code |
+| `tests/` | `contract_test.sh` and its fixture: the log pipeline against the contract |
 | `backup/` | Backup image: `backup-loop.sh` (scheduler), `backup-once.sh`, `restore.sh`, vmbackup/vmrestore binaries |
 | `dev-startup.sh` | Local development with Docker |
-| `tools/` | Checking dashboards from the VM: `panel_data.py` (what each panel would draw, as text), `screenshot.sh` (PNG of a panel or dashboard). Not deployed; see README.md, "Checking a dashboard" |
+| `tools/` | Checking dashboards from the VM: `panel_data.py` (what each panel would draw, as text), `screenshot.sh` (PNG of a panel or dashboard); `logs_ingest_user.sh` (log senders). Not deployed; see README.md, "Checking a dashboard" |
 
 ## Containers
 
 | Container | Image | Data | Network |
 |---|---|---|---|
 | `gadget-monitor-vm` | `victoriametrics/victoria-metrics` (pinned) | `/local/gadget-monitor/vm` | compose network only |
-| `gadget-monitor-grafana` | built from `grafana/` | `/local/gadget-monitor/grafana` | `127.0.0.1:8080` |
+| `gadget-monitor-front` | built from `front/` (httpd) | none (log credentials read into its tmpfs at start) | `127.0.0.1:8080` |
+| `gadget-monitor-vl` | `victoriametrics/victoria-logs` (pinned) | `/local/gadget-monitor/vl` | compose network only |
+| `gadget-monitor-grafana` | built from `grafana/` | `/local/gadget-monitor/grafana` | compose network (through front) |
+| `gadget-monitor-goaccess` | built from `goaccess/` | `/local/gadget-monitor/goaccess` | compose network |
+| `gadget-monitor-mcp-logs` | `victoriametrics/mcp-victorialogs` (pinned) | none | `127.0.0.1:8081` |
 | `gadget-monitor-collector` | built from `collector/Dockerfile` | none (the SSH key is copied to its tmpfs at start) | outbound SSH |
 | `gadget-monitor-backup` | built from `backup/` | `/local/gadget-monitor`, shire `backup/` | compose network |
+| `gadget-monitor-disk-tracker` | built from `disk_tracker/Dockerfile` | shire `disk-tracker/` | outbound SSH (or to the walker server on shire, port 9120), compose network |
 | `gadget-monitor-service-vm` | built from `monitoring/` | none (the VM's `/` read-only at `/host`) | port 9110 on every interface |
 
-All five run as astro-gadget (uid 1734450). That is required to read the
+All ten run as astro-gadget (uid 1734450). That is required to read the
 secrets and write the backups on shire, which is exported with
 `root_squash`.
 
@@ -95,6 +107,7 @@ closes.
 | Live database | `/local/gadget-monitor/vm` | One year retention; series caps (20k per hour, 50k per day). The backup refuses to copy anything if it grows past 4.5 GiB |
 | Grafana state | `/local/gadget-monitor/grafana` | small |
 | Backups | `/service/shire/gadget-monitor/backup/{latest,daily}` | 2 × the live database, so under 10 GB |
+| Disk tracker databases | `/service/shire/gadget-monitor/disk-tracker` (nothing on `/local`) | Per target, one database, `<name>.sqlite`, updated in place by each scan (about 550 bytes per directory, file names included; deleting it makes the next scan list everything again). During a scan its WAL file beside it grows with what the scan changes: as big as the database during the first scan, small after (README.md, "Disk tracker"). Outside the 10 GB budget (PLAN.md) |
 
 Today the database is a few MB. Growth comes from the number of distinct
 series, not from depth of history (see README.md, "Adding a check"). The
@@ -157,7 +170,7 @@ podman compose up -d
 
 ## Verifying a deployment
 
-1. `podman ps`: five containers `Up`. Run it again a minute later and check
+1. `podman ps`: ten containers `Up`. Run it again a minute later and check
    the uptimes haven't reset.
 2. `podman logs gadget-monitor-collector`: `agent up` for every host, with
    no repeated `connect failed`.
@@ -170,13 +183,66 @@ podman compose up -d
    `config/service_vms.toml`.
 4. On a target, `ps -u astro-gadget -f` (on shire, `ps -u astro-gadgetmon -f`)
    should show exactly one
-   `python3 -I -u -c import sys;...` agent.
+   `python3 -I -u -c import sys;...` agent. On shire, while a disk tracker
+   scan runs, there is one more (`...'disk-tracker-walker'...`, niced) and no
+   other.
 5. **Last backup** (Gadget collector internals) shows under an hour after the first `:07`.
-6. `podman logs gadget-monitor-grafana` says `Admin folder restricted to
+6. `podman logs gadget-monitor-disk-tracker` lists the targets and, unless
+   a scan finished less than a day ago, says `scanning` (or `carrying on`
+   with one a restart stopped), then `done in` for each unit. The first
+   scan of shire takes days, later ones much less; when it finishes the log says
+   `done in`, and `query.py info`
+   (README.md, "Disk tracker") shows it. `query.py` is copied to
+   `/service/shire/gadget-monitor/disk-tracker/` at startup, with the
+   database beside it mode `664`.
+7. `podman logs gadget-monitor-grafana` says `Admin folder restricted to
    admins (anonymous gets 403)`, and logged out, the dashboard list shows
    only the gadget-monitor folder.
-7. Reboot the VM. Afterwards `podman ps` shows all five containers again,
-   because `podman-restart.service` is enabled by `init.sh`.
+8. Logs: `podman logs gadget-monitor-grafana` also says `Logs organization
+   (id N) has the VictoriaLogs datasource`, and `podman logs
+   gadget-monitor-front` counts the senders and says `/reports/` and
+   `/mcp` are open (otherwise a WARNING names the secret it couldn't
+   read). `https://<host>/mcp` answers 404 without the token. With a
+   temporary sender, `tests/contract_test.sh` passes (CLAUDE.md, "Testing").
+   On Gadget collector internals, **Logs probe** is `OK`.
+9. Reboot the VM. Afterwards `podman ps` shows all ten containers again,
+   because `podman-restart.service` is enabled by `init.sh`, and
+   `journalctl -b` shows the NFS mounts mounted before `podman-restart`
+   started (see "Boot order" below).
+
+## Boot order
+
+`restart: unless-stopped` only brings the containers back after a reboot
+because `init.sh` enables `podman-restart.service`. By default that unit
+waits only for the network, not for NFS. Five containers (front, grafana,
+collector, backup, disk-tracker) bind-mount paths on `/service/shire`. If
+one starts before the share is mounted, it fails; that fails the whole
+`podman-restart.service`, and systemd then kills the other containers'
+`conmon`, so podman loses track of them too. The monitoring would be down
+with nothing to raise an alarm. This happened on middle-earth-gpu after a
+reboot on 2026-11-19.
+
+So `init.sh` installs the repo's
+`systemd/podman-restart.service.d/10-wait-for-network-mounts.conf` as a
+drop-in at
+`/etc/systemd/system/podman-restart.service.d/10-wait-for-network-mounts.conf`.
+It orders the unit after `remote-fs.target`, which systemd reaches once every
+network mount in `/etc/fstab` is mounted, so it covers `/service/shire` and
+any other share without listing them. It is `Wants=`, not `Requires=`: if a
+mount fails, podman still tries to start the containers, as it would without
+the drop-in. `init.sh` stops if `systemctl show -p After
+podman-restart.service` doesn't list `remote-fs.target` afterwards. To change
+it, edit the file in the repo and re-run `init.sh`, not the copy under `/etc`.
+
+systemd leaves `nofail` and `noauto` fstab entries out of `remote-fs.target`,
+and doesn't know about shares mounted by autofs or by hand, so boot won't wait
+for those.
+
+If containers are missing after a boot, check
+`systemctl status podman-restart.service` and `journalctl -b -u podman-restart`.
+`journalctl -b` should show the NFS mounts (`service-shire.mount` and any
+others) mounted, and `Reached target remote-fs.target`, before
+`Starting podman-restart.service`.
 
 ## Troubleshooting
 
@@ -189,6 +255,9 @@ podman compose up -d
 | Gaps without failures | The collector itself was down: `podman ps`, `podman logs` |
 | **Last backup** growing (Gadget collector internals) | `podman logs gadget-monitor-backup`. `REFUSED` explains itself; otherwise check that shire is mounted and writable by astro-gadget |
 | Grafana log says the Admin folder could not be restricted | The per-user dashboard may be visible to anonymous viewers. Restart Grafana (`podman restart gadget-monitor-grafana`), or as admin open the Admin folder, Permissions, and remove the Viewer and Editor roles |
+| A service's **Time since last log record** keeps climbing | The service stopped sending. On its VM, `podman logs` of its logship container: `401` means its password (`tools/logs_ingest_user.sh list` here, its secret file there); connection errors, this VM or its proxy. Here, `podman logs gadget-monitor-front` shows each POST and its status |
+| Records sent but not in VictoriaLogs | **Log rows ingested and dropped** says why: `too_old`/`too_new` timestamps outside the window, `invalid_request` a line that isn't JSON. `podman logs gadget-monitor-vl` names the offending line |
+| A GoAccess report is stale | `podman logs gadget-monitor-goaccess`. Late records only appear after the 03:30 rebuild; `podman exec gadget-monitor-goaccess rebuild <service>` rebuilds now |
 | Can't log in as admin | The password is re-applied from shire on every Grafana start: `sudo -u astro-gadget cat /service/shire/gadget-monitor/secrets/grafana-admin-password` |
 
 ## VM infrastructure notes
@@ -200,5 +269,6 @@ podman compose up -d
   account with an NFS home on the targets. The persistent-session design
   exists because of that NFS home (see PLAN.md).
 - **If shire hangs while containers are starting** (for example at boot),
-  the containers that mount it (grafana, collector, backup) can't start
+  the containers that mount it (front, grafana, collector, backup,
+  disk-tracker) can't start
   until it recovers. Once running, only the backup container touches shire.

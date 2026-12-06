@@ -1,4 +1,6 @@
 {
+  "env": {"IS_SANDBOX": "1"},
+  "enabledMcpjsonServers": ["victorialogs"],
   "permissions": {
     "deny": [
       "Bash(gh pr merge:*)",

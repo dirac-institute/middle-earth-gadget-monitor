@@ -6,13 +6,25 @@
 Host colors are fixed per host (categorical slots 1, 2 and 6, dark theme) so a host
 keeps its color in every panel; dashed lines are the secondary cue.
 """
-import json, sys
+import json, re, sys
+from pathlib import Path
 import user_usage
 
 DS = {"type": "prometheus", "uid": "victoriametrics"}
 HOST_COLORS = {"arnor": "#3987e5", "gondor": "#d95926", "shire": "#008300"}  # dataviz categorical slots 1, 2, 6 (dark)
 # Login stages use slots 3-5 so they never borrow a host's color.
 STAGE_COLORS = {"connect": "#199e70", "auth": "#c98500", "shell": "#d55181"}
+# Conda probe locations are told apart by line style, as NFS filesystems are
+# (shire solid).
+CONDA_STYLES = {"shiren": {"fill": "dot", "dash": [2, 4]}, "home": {"fill": "dash", "dash": [10, 6]}}
+# The conda check's locations, packages and per-location timeout, from the check itself.
+CONDA_CHECK = (Path(__file__).resolve().parent.parent / "checks" / "conda.sh").read_text()
+CONDA_ENVS = re.findall(r"^\s+(\w+)=/", re.search(r"^ENVS=\((.*?)^\)", CONDA_CHECK, re.M | re.S).group(1), re.M)
+CONDA_PACKAGES = re.search(r'^PACKAGES="(.*)"', CONDA_CHECK, re.M).group(1).split()
+CONDA_ENV_TIMEOUT = int(re.search(r"^ENV_TIMEOUT=(\d+)", CONDA_CHECK, re.M).group(1))
+# In the per-location import panels the package is the color, in the slots no
+# host uses (3, 4, 5, 7, 8), and the host is the line style (gondor dashed).
+CONDA_PACKAGE_COLORS = dict(zip(CONDA_PACKAGES, ["#199e70", "#c98500", "#d55181", "#9085e9", "#e66767"], strict=True))
 # NFS ops take categorical slots 1-8 in order; OTHER is neutral gray, not a hue.
 OP_COLORS = {"READ": "#3987e5", "WRITE": "#d95926", "GETATTR": "#199e70", "LOOKUP": "#c98500",
              "ACCESS": "#d55181", "OPEN": "#008300", "CLOSE": "#9085e9", "DELEGRETURN": "#e66767",
@@ -36,7 +48,9 @@ GOOD, WARN, CRIT = "#0ca30c", "#fab219", "#d03b3b"
 pid = 0
 
 def target(expr, legend, ref="A", **kw):
-    return {"datasource": DS, "expr": expr, "legendFormat": legend, "refId": ref, "range": True, **kw}
+    # Not both: a stat panel shows every frame, so range + instant doubles each value.
+    return {"datasource": DS, "expr": expr, "legendFormat": legend, "refId": ref,
+            "range": not kw.get("instant"), **kw}
 
 def host_overrides(dash_suffix=None):
     o = [{"matcher": {"id": "byRegexp", "options": f"/^{h}/"},
@@ -105,10 +119,12 @@ panels.append(ts("Load per core", (16, y, 8, 9),
 y += 9
 
 panels.append(row("Memory and swap", y)); y += 1
-panels.append(ts("Memory available", (0, y, 8, 9),
-    [target(f'node_memory_MemAvailable_bytes{{{H}}}', "{{host}} available"),
+panels.append(ts("Memory used", (0, y, 8, 9),
+    [target(f'node_memory_MemTotal_bytes{{{H}}} - node_memory_MemAvailable_bytes{{{H}}}', "{{host}} used"),
      target(f'node_memory_MemTotal_bytes{{{H}}}', "{{host}} total", "B")],
-    "Available (solid) is how much memory new work can still use, counting cache the kernel would give back. Total (dashed) is installed RAM.",
+    "Used (solid) is total minus available: memory new work can't have without swapping, so "
+    "page cache the kernel would give back doesn't count. Total (dashed) is installed RAM; the "
+    "gap between the two is what is still available.",
     "bytes", host_overrides("total")))
 panels.append(ts("Direct reclaim stalls", (8, y, 6, 9),
     [target(f'sum by (host) (rate({{__name__=~"node_vmstat_allocstall_.*", {H}}}[$__interval]))', "{{host}}")],
@@ -116,10 +132,11 @@ panels.append(ts("Direct reclaim stalls", (8, y, 6, 9),
     "zones, from /proc/vmstat). It slows whatever process is allocating, even while memory "
     "available looks fine. 0 is normal.",
     "cps", host_overrides()))
-panels.append(ts("Swap free", (14, y, 6, 9),
-    [target(f'node_memory_SwapFree_bytes{{{H}}}', "{{host}} free"),
+panels.append(ts("Swap used", (14, y, 6, 9),
+    [target(f'node_memory_SwapTotal_bytes{{{H}}} - node_memory_SwapFree_bytes{{{H}}}', "{{host}} used"),
      target(f'node_memory_SwapTotal_bytes{{{H}}}', "{{host}} total", "B")],
-    "Free swap (solid) against total swap (dashed). gondor has no swap configured, so both are 0.",
+    "Swap in use (solid) against total swap (dashed); the gap is what is free. gondor has no "
+    "swap configured, so both are 0.",
     "bytes", host_overrides("total")))
 panels.append(stat("Swap free now", (20, y, 4, 9),
     [target(f'100 * node_memory_SwapFree_bytes{{{H}}} / (node_memory_SwapTotal_bytes{{{H}}} > 0) '
@@ -127,6 +144,30 @@ panels.append(stat("Swap free now", (20, y, 4, 9),
     "Percent of swap still free. 'no swap' means the host has none configured.",
     "percent", [{"color": CRIT, "value": None}, {"color": WARN, "value": 10}, {"color": GOOD, "value": 25}],
     mappings=[{"type": "value", "options": {"-1": {"text": "no swap", "color": "text", "index": 0}}}], decimals=0))
+y += 9
+
+panels.append(row("Disk space", y)); y += 1
+# One panel per filesystem: /local is 6-12 times the size of / on every host,
+# and on a shared axis / would be a flat line along the bottom.
+for i, (mnt, what) in enumerate((("/", "Root filesystem (/)"),
+                                 ("/local", "/local"))):
+    sel = f'{H}, mountpoint="{mnt}"'
+    panels.append(ts(f"{what} used", (10 * i, y, 10, 9),
+        [target(f'node_filesystem_size_bytes{{{sel}}} - node_filesystem_avail_bytes{{{sel}}}', "{{host}} used"),
+         target(f'node_filesystem_size_bytes{{{sel}}}', "{{host}} size", "B")],
+        f"Space used on {mnt} (solid) against the filesystem's size (dashed); the disk is full "
+        "where the lines meet. Used is size minus what ordinary users can still write, so the "
+        "gap is exactly the space left. "
+        + ("The operating system, /var and /tmp live here." if mnt == "/" else
+           "Local scratch space for users and services."),
+        "bytes", host_overrides("size")))
+panels.append(stat("Disk used now", (20, y, 4, 9),
+    [target(f'100 * (1 - node_filesystem_avail_bytes{{{H}, mountpoint!=""}} '
+            f'/ node_filesystem_size_bytes{{{H}, mountpoint!=""}})', "{{host}} {{mountpoint}}", instant=True)],
+    "Percent of each local filesystem in use (/ and /local; shire's exported filesystems are on "
+    "the NFS server dashboard).",
+    "percent", [{"color": GOOD, "value": None}, {"color": WARN, "value": 80}, {"color": CRIT, "value": 90}],
+    decimals=0))
 y += 9
 
 panels.append(row("SSH login", y)); y += 1
@@ -154,6 +195,35 @@ stages = panel("timeseries", "Login stages: $login_host", (0, y + 8, 24, 9),
     extra={"repeat": "login_host", "repeatDirection": "h", "maxPerRow": 2})
 panels.append(stages)
 y += 17
+
+# The conda probe (checks/conda.sh) runs on arnor and gondor only.
+panels.append(row("Python and conda startup", y)); y += 1
+pkgs = ", ".join(CONDA_PACKAGES)
+panels.append(ts("Conda startup time", (0, y, 24, 8),
+    [target(f'gadget_conda_seconds{{{H}, stage="total"}}', "{{host}} {{env}}")],
+    "Time to activate a conda environment, start its python3 and import the packages in checks/conda.sh "
+    f"({pkgs}), in a clean shell, probed every 5 minutes. The same environment is installed in three "
+    "locations: shire (solid), shiren (dotted) and astro-gadget's home directory on helios (dashed). "
+    f"A location that fails or takes over {CONDA_ENV_TIMEOUT} s has no point here.",
+    "s", host_overrides() + [
+        {"matcher": {"id": "byRegexp", "options": f"/ {env}$/"},
+         "properties": [{"id": "custom.lineStyle", "value": style}]}
+        for env, style in CONDA_STYLES.items()]))
+y += 8
+for env in CONDA_ENVS:
+    panels.append(ts(f"Package import time, {env}", (0, y, 24, 8),
+        [target(f'gadget_conda_seconds{{{H}, env="{env}", stage="import"}}', "{{host}} {{package}}")],
+        f"Time to import each package from the environment on {env}, as part of the startup time above. "
+        f"They are imported in this order ({pkgs}) in one interpreter, so each is the time that package "
+        "adds on top of those before it (pandas without numpy, which it loads first). Solid: arnor, "
+        "dashed: gondor. A location that hangs shows only the packages it finished.",
+        "s",
+        [{"matcher": {"id": "byRegexp", "options": f"/ {p}$/"},
+          "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": c}}]}
+         for p, c in CONDA_PACKAGE_COLORS.items()] +
+        [{"matcher": {"id": "byRegexp", "options": "/^gondor /"},
+          "properties": [{"id": "custom.lineStyle", "value": {"fill": "dash", "dash": [10, 6]}}]}]))
+    y += 8
 
 def per_call(metric, sel, by):
     def r(m):
@@ -304,11 +374,12 @@ def gpu_overrides(dash_suffix=None):
     return o
 
 panels.append(row("GPUs (gondor)", y)); y += 1
-panels.append(ts("GPU memory free", (0, y, 9, 9),
-    [target(f'gadget_gpu_memory_free_bytes{{{H}}}', "gpu{{gpu}} free"),
+panels.append(ts("GPU memory used", (0, y, 9, 9),
+    [target(f'gadget_gpu_memory_total_bytes{{{H}}} - gadget_gpu_memory_free_bytes{{{H}}}', "gpu{{gpu}} used"),
      target(f'gadget_gpu_memory_total_bytes{{{H}}}', "gpu{{gpu}} total", "B")],
-    "Free GPU memory (solid) against each GPU's total (dashed), sampled every minute. "
-    "The driver keeps about 0.6 GB per GPU for itself, so free never quite reaches total.",
+    "GPU memory in use (solid, total minus the driver's free figure) against each GPU's total "
+    "(dashed), sampled every minute. The driver keeps about 0.6 GB per GPU for itself, so used "
+    "never quite drops to 0.",
     "bytes", gpu_overrides("total")))
 panels.append(ts("GPU utilization", (9, y, 9, 9),
     [target(f'gadget_gpu_utilization_percent{{{H}}}', "gpu{{gpu}} average"),

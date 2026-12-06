@@ -84,7 +84,8 @@ Where the build differs from the original plan:
   the compute hosts, over the same key but as a local account
   (`astro-gadgetmon`, the per-host `user` in `config/hosts.toml`), since
   astro-gadget can't log in there. It runs cpu, load, memory, procs, rdma,
-  vmstat and users; nfs, jupyterhub and the GPU checks don't apply to it.
+  vmstat, users and disk_space; nfs, jupyterhub and the GPU checks don't
+  apply to it.
   It has no login probe (`login_probe = false`): users don't log in there.
 - **Added after the plan: NFS server dashboard** (#37). Four shire-only
   checks (`nfsd`, `nfsd_delegations`, `nfsd_clients`, `nfs_disks`) read what
@@ -93,6 +94,9 @@ Where the build differs from the original plan:
   with the five new RDMA counters on every host.
   Per-client NFS state, which would name the client behind a delegation
   storm, is root-only; see README.md, "NFS server".
+- **Added after the plan: local disk space** (#42). `checks/disk_space.sh`
+  reports the size and free space of `/` and `/local` on every host (12
+  series in all), graphed on Hosts overview as used against size.
 - **Added after the plan: Service VMs** (#19). Each service VM runs the
   monitor from `monitoring/` (CPU, memory, disks and load, served on
   port 9110), and the collector polls every VM in `config/service_vms.toml`
@@ -102,8 +106,44 @@ Where the build differs from the original plan:
   node_exporter, to serve a fixed ~35 series per VM. Its published port
   bypasses firewalld (podman DNAT), so no VM needs a firewall change, at the
   cost of the numbers being readable by anyone who can reach the VM.
+- **Added after the plan: conda probe** (#43). On arnor and gondor, the
+  time to activate a conda environment, start its python3 and import numpy,
+  pandas, astropy, torch and lsdb (each timed, #47),
+  with the same environment on shire, shiren and astro-gadget's NFS home,
+  on Hosts overview. It is an ordinary check (`checks/conda.sh`), so it
+  shares the persistent session rather than logging in like the login probe.
+  Before each run it drops its own files from the host's page cache, so it
+  times the NFS servers, not local memory. `init.sh` builds the environments over
+  SSH (`conda/setup.sh`, its own Miniconda per location, conda-forge only).
+  About 50 series.
+- **Added after the plan: web server logs** (#61). The service VMs send
+  their Apache logs over HTTPS to a front door (httpd) that now owns
+  `127.0.0.1:8080`, into VictoriaLogs; GoAccess builds a report per service,
+  Grafana has a Logs organization for raw records, and an MCP server lets
+  agents query them. The contract with the service VMs is in `LOGS.md`.
+  VictoriaLogs lives on `/local` (365 days, capped at 6 GiB) and is **not
+  backed up**: the shire budget below is spent on the metrics, and the service
+  VMs keep 30 days of raw files. Its health is about 4 series per service
+  plus 8.
+- **Added after the plan: disk tracker** (#53). A container that,
+  once a day, scans `/astro/store/shire` on shire over SSH and keeps a
+  SQLite database of space by directory and owner (README.md, "Disk
+  tracker"). Scans are incremental: only directories whose inode, ctime or
+  mtime changed are listed again; the files of the others are lstatted by
+  name. A scan commits each directory under the root as it finishes it,
+  so a restart loses only that one. It is not a probe and writes only a handful of
+  `gadget_disk_tracker_*` series. Its database lives only on shire, outside
+  the 10 GB budget; see "Size budget". It is readable from any host that
+  mounts shire, with the `query.py` copied beside it, which opens it
+  immutable (no WAL, no locks over NFS).
+  Private directories need the walker server (#57): the same walker, run by
+  root on shire with only `CAP_DAC_READ_SEARCH`, reached over TCP with a
+  shared key instead of SSH. Per target; shire uses it.
 - **The VM reboot test has not been run.** It would end the session doing
-  the build. `kill -9` of a container was verified to restart it.
+  the build. `kill -9` of a container was verified to restart it. At boot,
+  `podman-restart.service` waits for the NFS mounts (#74; DEPLOY.md, "Boot
+  order"); that ordering was checked by stopping and restarting the unit
+  (with an NFS share unmounted, in an earlier test), not by a reboot.
 
 ## Requirements
 
@@ -173,7 +213,7 @@ Where the build differs from the original plan:
                               (python3, shipped over stdin)
 ```
 
-Five containers, all running as uid 1734450:
+Six containers, all running as uid 1734450:
 
 | Service | Image | Role |
 |---|---|---|
@@ -181,6 +221,7 @@ Five containers, all running as uid 1734450:
 | `grafana` | official `grafana/grafana-oss`, pinned | Frontend. Published on `127.0.0.1:8080` |
 | `collector` | built from this repo (Python + OpenSSH client) | Schedules checks, manages the SSH connections, writes samples |
 | `backup` | built from this repo (vmbackup/vmrestore binaries + sqlite3) | Hourly and daily backups to shire, size watchdog |
+| `disk-tracker` | built from this repo (Python + OpenSSH client) | Daily scan of space by directory and owner on shire, into SQLite (added for #53) |
 | `monitoring` | built from `monitoring/` (Python) | This VM's CPU, memory and disks on port 9110, polled by the collector like any other VM (added for #19) |
 
 Apache and the hello-world Flask app are removed. Grafana serves HTTP itself,
@@ -343,6 +384,8 @@ A missing data point then always comes with a reason you can see.
 ```
 /local/gadget-monitor/                 local XFS, owned by astro-gadget
   vm/                                  VictoriaMetrics -storageDataPath
+  vl/                                  VictoriaLogs -storageDataPath (not backed up)
+  goaccess/state/, goaccess/reports/   GoAccess databases and HTML reports
   grafana/                             grafana.db
   .seeded                              written by restore or by --fresh
 
@@ -352,6 +395,9 @@ A missing data point then always comes with a reason you can see.
   backup/latest/BACKUP_COMPLETE        timestamp, written last
   backup/daily/...                     same layout, refreshed from latest once a day
   secrets/grafana-admin-password       0600
+  secrets/logs-ingest.htpasswd         0600, one bcrypt entry per service VM
+  secrets/logs-reports-password        0600, plaintext, user "reports" on /reports/
+  secrets/logs-mcp-token               0600, plaintext hex, the logs MCP server (MCP.md)
 ```
 
 ### Size budget (10 GB hard limit on shire)
@@ -368,6 +414,14 @@ A missing data point then always comes with a reason you can see.
   database without limit.
 - **The live database is held to 4.5 GB.** latest + daily ≤ 9 GB, plus
   grafana.db, stays under 10 GB.
+- **The disk tracker's database is outside the budget.** It lives only on
+  shire (`/service/shire/gadget-monitor/disk-tracker`), as the maintainer
+  decided on #56: it doesn't fit on the VM's `/local`. It is about 550
+  bytes per directory scanned, the names of its files included; for
+  `/astro/store/shire` (about 32 million directories, if 9% of its 353
+  million inodes are, as in the first hour of a scan) that is about 17 GB.
+  During a scan its WAL file grows with what the scan changes: as big as
+  the database during the first scan.
 - **Watchdog:** the backup container measures `/local/gadget-monitor/vm`
   before each run and **refuses to copy anything to shire** if the database
   is over 4.5 GB. It writes `gadget_storage_bytes{location}` and

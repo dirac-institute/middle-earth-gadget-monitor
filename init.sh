@@ -84,6 +84,23 @@ systemctl enable --now podman-restart.service >/dev/null 2>&1 \
     && echo "podman-restart.service enabled" \
     || warn "could not enable podman-restart.service (containers won't restart at boot)"
 
+# Boot order: make podman-restart.service wait for NFS mounts
+# (remote-fs.target), so containers don't start before /service/shire is
+# mounted. The drop-in's own comments explain why.
+BOOT_ORDER_SRC="$REPO_DIR/systemd/podman-restart.service.d/10-wait-for-network-mounts.conf"
+BOOT_ORDER_FILE=/etc/systemd/system/podman-restart.service.d/10-wait-for-network-mounts.conf
+# cmp -s: silent compare; only copy and reload when the content changed.
+# install -D creates the drop-in directory if it's missing.
+if ! cmp -s "$BOOT_ORDER_SRC" "$BOOT_ORDER_FILE"; then
+    install -D -m 0644 "$BOOT_ORDER_SRC" "$BOOT_ORDER_FILE"
+    systemctl daemon-reload
+    echo "  wrote $BOOT_ORDER_FILE"
+fi
+# Check systemd actually parsed and applied the drop-in.
+systemctl show -p After podman-restart.service | grep -qw 'remote-fs.target' \
+    || fatal "podman-restart.service is not ordered after remote-fs.target; check $BOOT_ORDER_FILE"
+echo "  ok   podman-restart.service starts after network mounts (remote-fs.target)"
+
 # ── SSH hardening ───────────────────────────────────────────────────────────
 echo
 echo "== SSH hardening =="
@@ -135,8 +152,9 @@ fi
 # ── Local state directories ────────────────────────────────────────────────
 echo
 echo "== Local state ($LOCAL_DIR) =="
-install -d -m 0750 -o "$SVC_UID" -g "$SVC_GID" "$LOCAL_DIR" "$LOCAL_DIR/vm" "$LOCAL_DIR/grafana"
-echo "  ok   $LOCAL_DIR/{vm,grafana} owned by $SVC_USER"
+install -d -m 0750 -o "$SVC_UID" -g "$SVC_GID" "$LOCAL_DIR" "$LOCAL_DIR/vm" "$LOCAL_DIR/grafana" \
+    "$LOCAL_DIR/vl" "$LOCAL_DIR/goaccess" "$LOCAL_DIR/goaccess/state" "$LOCAL_DIR/goaccess/reports"
+echo "  ok   $LOCAL_DIR/{vm,grafana,vl,goaccess} owned by $SVC_USER"
 
 # ── Shire: backups and secrets ─────────────────────────────────────────────
 echo
@@ -144,7 +162,7 @@ echo "== Shire ($SHIRE_DIR) =="
 if ! as_svc 60 test -d /service/shire; then
     fatal "/service/shire is not reachable as $SVC_USER (missing, hung, or permission denied)"
 fi
-as_svc 60 mkdir -p "$SHIRE_DIR/backup" "$SHIRE_DIR/secrets"
+as_svc 60 mkdir -p "$SHIRE_DIR/backup" "$SHIRE_DIR/secrets" "$SHIRE_DIR/disk-tracker"
 as_svc 60 chmod 0700 "$SHIRE_DIR/secrets"
 
 PW_FILE="$SHIRE_DIR/secrets/grafana-admin-password"
@@ -157,11 +175,75 @@ else
     echo "         sudo -u $SVC_USER cat $PW_FILE"
 fi
 
+# Who may send logs (README.md, "Logs"): an empty file refuses everyone;
+# tools/logs_ingest_user.sh adds senders.
+if as_svc 60 test -e "$SHIRE_DIR/secrets/logs-ingest.htpasswd"; then
+    echo "  ok   logs-ingest.htpasswd present"
+else
+    as_svc 60 sh -c 'umask 077; : > "$1"' _ "$SHIRE_DIR/secrets/logs-ingest.htpasswd"
+    echo "  added empty logs-ingest.htpasswd"
+fi
+# The people-facing log credentials are plaintext, so whoever can become the
+# service account can read them and pass them on (SECRETS.md): the password
+# of the web reports, and the token of the logs MCP server (hex, as
+# front/entrypoint.sh requires). Also the disk tracker's key for its walker
+# server on shire (README.md, "Walker server"), hex too.
+for f in logs-reports-password logs-mcp-token disk-walker-key; do
+    if as_svc 60 test -s "$SHIRE_DIR/secrets/$f"; then
+        echo "  ok   $f present"
+    else
+        as_svc 60 sh -c 'umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" > "$1"' \
+            _ "$SHIRE_DIR/secrets/$f"
+        echo "  added $f: read it with"
+        echo "         sudo -u $SVC_USER cat $SHIRE_DIR/secrets/$f"
+    fi
+done
+
 if as_svc 60 test -r "$SSH_KEY"; then
     echo "  ok   SSH key $SSH_KEY readable by $SVC_USER"
 else
     warn "SSH key $SSH_KEY is not readable by $SVC_USER; the collector cannot log in"
 fi
+
+# ── Conda probe environments ───────────────────────────────────────────────
+# The conda probe (README.md, "Conda probe") needs its environment in every
+# location in checks/conda.sh. Those paths exist only on the targets, so
+# conda/setup.sh runs there, over SSH, as the account the collector uses. It
+# leaves an environment that is already up to date alone.
+echo
+echo "== Conda probe environments =="
+# Prints the login for the check's first host, then one dir per line.
+mapfile -t conda_cfg < <(python3 - "$REPO_DIR" <<'EOF'
+import re, sys, tomllib
+from pathlib import Path
+repo = Path(sys.argv[1])
+check = (repo / "checks" / "conda.sh").read_text()
+first = re.search(r"^# hosts:\s*(\S+)", check, re.M).group(1)
+hosts = tomllib.loads((repo / "config" / "hosts.toml").read_text())
+h = next(h for h in hosts["host"] if h["name"] == first)
+print(f"{h.get('user', hosts['user'])}@{h['address']}")
+envs = re.search(r"^ENVS=\((.*?)^\)", check, re.M | re.S).group(1)
+print("\n".join(re.findall(r"^\s+\w+=(/\S+)$", envs, re.M)))
+EOF
+)
+env_yml="$(base64 -w0 "$REPO_DIR/conda/environment.yml")"
+# ssh runs as the service account, which may not be able to reach the repo
+# (a checkout under /root): give it its own copy of the pinned host keys.
+known_hosts="$(mktemp)"
+trap 'rm -f "$known_hosts"' EXIT
+cp "$REPO_DIR/config/known_hosts" "$known_hosts"
+chmod 0644 "$known_hosts"
+for dir in "${conda_cfg[@]:1}"; do
+    # A first install downloads and unpacks a few GB onto NFS.
+    if as_svc 3600 ssh -T -F /dev/null -i "$SSH_KEY" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" \
+            "${conda_cfg[0]}" "bash -s -- $(printf %q "$dir") $env_yml" \
+            < "$REPO_DIR/conda/setup.sh" | sed 's/^/  /'; then
+        echo "  ok   $dir"
+    else
+        warn "conda probe environment in $dir failed on ${conda_cfg[0]}; the conda probe will fail there"
+    fi
+done
 
 # ── Compose environment ────────────────────────────────────────────────────
 echo

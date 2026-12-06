@@ -175,9 +175,12 @@ run_session() {
     RESULT=
     usage_snap start
     log "starting session $NAME at $(git rev-parse --short HEAD)"
-    # IS_SANDBOX=1: Claude Code otherwise refuses to skip permission prompts as
-    # root. The deny rules in settings.json still apply.
-    IS_SANDBOX=1 claude --bg -n "$NAME" --permission-mode bypassPermissions \
+    # IS_SANDBOX=1 (set in settings.json's env): Claude Code otherwise refuses
+    # to skip permission prompts as root. It has to be there, not in this
+    # environment: background sessions are spawned by the Claude daemon and get
+    # its environment, which is whatever started the daemon. The deny rules in
+    # settings.json still apply.
+    claude --bg -n "$NAME" --permission-mode bypassPermissions \
         --settings "$LIVE/nightly/settings.json" "$(cat "$LIVE/nightly/prompt.md")" \
         || { log "ERROR: could not start the session"; return 1; }
     ID="$(session_field id)"
