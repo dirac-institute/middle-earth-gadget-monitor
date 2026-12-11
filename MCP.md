@@ -106,3 +106,12 @@ queries VictoriaLogs on the compose network; VictoriaLogs itself is never
 reachable from outside. The token is plaintext on shire so that people who
 can become the service account can read it and hand it on; front keeps it
 only in memory (`/dev/shm`), as with the other secrets (SECRETS.md).
+
+front's request log goes to the systemd journal (LOGS.md), so it never
+writes a token. For every path starting with `/mcp` it logs the path with
+the token masked (`/mcp/<redacted>`) and no query string; mod_proxy's error
+messages, which would name the path, are switched off there; and any such
+path that isn't an MCP route gets a 404 from front itself, never reaching
+Grafana (which logs the paths it doesn't find). So when the server is down,
+front's log shows the 500, 502 or 503 and, for a timeout, proxy_http's
+`AH01102` line, but not mod_proxy's usual explanation.

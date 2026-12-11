@@ -87,9 +87,10 @@ these, so check the service repo for the current values):
 
 | What | Where | Holds | Bounded by |
 |---|---|---|---|
-| VictoriaLogs | `/local/gadget-monitor/vl` | Every record: the raw line (`_msg`) and its parsed fields, client IPs included | 365 days, or 6 GiB, whichever comes first (oldest days dropped). Not backed up |
+| VictoriaLogs | `/local/gadget-monitor/vl` | Every record: the raw line (`_msg`) and its parsed fields, client IPs included | 365 days, or 6 GiB, whichever comes first (oldest days dropped) |
+| Its backup | `/service/shire/gadget-monitor/backup/vl/YYYYMMDD` | The same, one directory per day, copied hourly by the backup container | Follows VictoriaLogs: a day is removed once VictoriaLogs has dropped it (past 365 days, or at the 6 GiB cap) |
 | GoAccess state and reports | `/local/gadget-monitor/goaccess/{state,reports}` | Aggregates per service (counts by path, status, day, browser...), IPs anonymized to /24. No raw lines | Rebuilt from VictoriaLogs every night, so it covers what VictoriaLogs holds; a few MB per service |
-| front's request log | the systemd journal (podman's `journald` log driver), `podman logs gadget-monitor-front` | One line per request to this VM: ingest POSTs (service name, status, size), report and Grafana requests. Not the log records themselves | journald's own limits, shared with the rest of the system |
+| front's request log | the systemd journal (podman's `journald` log driver), `podman logs gadget-monitor-front` | One line per request to this VM: ingest POSTs (service name, status, size), report and Grafana requests (MCP paths with the token masked, MCP.md). Not the log records themselves | journald's own limits, shared with the rest of the system |
 | The VM's reverse proxy (not in this repo) | `/var/log/httpd/access_log*`, root only | One line per request through `https://gadget.astro.washington.edu/`, real client IPs. Not the records in the bodies | logrotate: weekly, 4 weeks kept (about 30-60 MB a week now) |
 
 Nothing else keeps them: Grafana and the MCP server query VictoriaLogs and
