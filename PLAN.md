@@ -116,10 +116,9 @@ Where the build differs from the original plan:
   `127.0.0.1:8080`, into VictoriaLogs; GoAccess builds a report per service,
   Grafana has a Logs organization for raw records, and an MCP server lets
   agents query them. The contract with the service VMs is in `LOGS.md`.
-  VictoriaLogs lives on `/local` (365 days, capped at 6 GiB) and is **not
-  backed up**: the shire budget below is spent on the metrics, and the service
-  VMs keep 30 days of raw files. Its health is about 4 series per service
-  plus 8.
+  VictoriaLogs lives on `/local` (365 days, capped at 6 GiB) and is backed
+  up to shire one day partition at a time (#66; "Backup" below). Its health
+  is about 4 series per service plus 8.
 - **Added after the plan: a SAML gate** (#64), the way in: it owns
   `127.0.0.1:8080` and passes front what its rules allow. `saml/` is Apache
   with mod_auth_mellon: UW NetID login, then first-match allow/deny rules
@@ -389,7 +388,7 @@ A missing data point then always comes with a reason you can see.
 ```
 /local/gadget-monitor/                 local XFS, owned by astro-gadget
   vm/                                  VictoriaMetrics -storageDataPath
-  vl/                                  VictoriaLogs -storageDataPath (not backed up)
+  vl/                                  VictoriaLogs -storageDataPath
   goaccess/state/, goaccess/reports/   GoAccess databases and HTML reports
   grafana/                             grafana.db
   .seeded                              written by restore or by --fresh
@@ -399,6 +398,8 @@ A missing data point then always comes with a reason you can see.
   backup/latest/grafana.db
   backup/latest/BACKUP_COMPLETE        timestamp, written last
   backup/daily/...                     same layout, refreshed from latest once a day
+  backup/vl/YYYYMMDD/                  one VictoriaLogs day partition (hourly if it changed)
+  backup/vl/YYYYMMDD/BACKUP_COMPLETE   the partition's fingerprint, written last
   secrets/grafana-admin-password       0600
   secrets/logs-ingest.htpasswd         0600, one bcrypt entry per service VM
   secrets/logs-mcp-token               0600, plaintext hex, the logs MCP server (MCP.md)
@@ -430,6 +431,14 @@ A missing data point then always comes with a reason you can see.
   before each run and **refuses to copy anything to shire** if the database
   is over 4.5 GB. It writes `gadget_storage_bytes{location}` and
   `gadget_backup_refused_oversize` metrics, which show on a dashboard.
+- **Logs take what is left.** The VictoriaLogs backup is about the size of
+  VictoriaLogs itself (capped at 6 GiB). Before each run the backup container
+  adds the local logs to the metrics backups on shire, and **refuses to copy
+  the logs** if that is over 9.5 GB (`SHIRE_LIMIT_BYTES`), reporting
+  `gadget_backup_vl_last_result{result="refused_oversize"}`. With the metrics
+  at their measured size (under 100 MB of backups), that never happens; it
+  would take the metrics backups growing past about 3 GB with the logs at
+  their cap.
 
 ### Retention
 
@@ -469,7 +478,25 @@ data fits on `/local`.
 same marker-last rule. This gives one day of rollback if the database is
 corrupted and the hourly mirror copies the damage.
 
-At most one hour of data can be lost.
+**Logs** (VictoriaLogs), every hour after the metrics, whatever their
+result:
+1. Skip a day partition whose `parts.json` files (the list of its parts)
+   match the fingerprint in its `BACKUP_COMPLETE` on shire. Today's changes
+   every hour; an older day changes after a backfill or a merge.
+2. For each other day: `/internal/partition/snapshot/create` (an instant,
+   hard-linked snapshot, which also flushes records still in memory), remove
+   `BACKUP_COMPLETE`, `rsync --delete` the snapshot to `backup/vl/YYYYMMDD`,
+   write the snapshot's fingerprint to `BACKUP_COMPLETE`, delete the
+   snapshot. Parts are immutable, so only new parts are sent.
+3. Remove the shire copies of days VictoriaLogs has dropped: older than
+   retention, or older than its oldest day while it is near its 6 GiB cap.
+   A day missing locally for any other reason (a lost `/local`) is kept,
+   since shire then has the only copy.
+
+There is one copy of each day, not a latest and a daily: a finished day
+rarely changes, so a second copy would double the size for little.
+
+At most one hour of data can be lost, for logs as for metrics.
 
 ### Restore (in `init.sh`, with the stack down)
 
@@ -479,7 +506,7 @@ because root can't read shire.
 | `/local` state | shire | Action |
 |---|---|---|
 | has `.seeded` | any | Nothing to do |
-| empty | `latest/BACKUP_COMPLETE` exists | `vmrestore` + copy `grafana.db`, write `.seeded` |
+| empty | `latest/BACKUP_COMPLETE` exists | `vmrestore` + copy `grafana.db` + copy the complete log days, write `.seeded` |
 | empty | no backup | Stop with an error unless `./init.sh --fresh` |
 | empty | unreachable or hangs (60 s timeout) | Stop with an error. Never start fresh silently |
 | not empty, no `.seeded` | any | Stop with an error. Needs a person to look |

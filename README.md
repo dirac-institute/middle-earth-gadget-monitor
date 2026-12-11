@@ -54,7 +54,8 @@ Apache logs here, for traffic reports and queries (see "Logs" below).
 - **VictoriaMetrics** stores the data on the VM's local disk
   (`/local/gadget-monitor`) for one year (see PLAN.md, "Retention").
 - **Backups** go to `/service/shire/gadget-monitor/backup` every hour (plus a
-  daily copy), and `init.sh` restores from them on a new VM.
+  daily copy of the metrics), and `init.sh` restores from them on a new VM.
+  The web logs in VictoriaLogs are backed up there too, one copy per day.
 - **Grafana** has provisioned "Hosts overview", "Websites", "Postgres",
   "JupyterHub", "Service VMs", "Gadget collector internals" and "Gadget
   metrics storage" dashboards. Hosts overview is the landing page and shows
@@ -570,8 +571,9 @@ record schema, responses.
 - **victorialogs** (`gadget-monitor-vl`) keeps the records on
   `/local/gadget-monitor/vl`: 365 days, capped at 6 GiB (the oldest days go
   first at the cap). Records timestamped more than 365 days back or 2 days
-  ahead are dropped and counted (C9). It isn't backed up: the service VMs
-  keep 30 days of raw logs to replay from.
+  ahead are dropped and counted (C9). The backup container copies each day
+  to shire every hour that day changed (DEPLOY.md, "Backups"); the service
+  VMs also keep 30 days of raw logs to replay from.
 - **goaccess** (`goaccess/reports.sh`) keeps one GoAccess report per
   service. Every 10 minutes it adds the records since its last run, up to 2
   minutes ago; at 03:30 Pacific it rebuilds every report from all of
