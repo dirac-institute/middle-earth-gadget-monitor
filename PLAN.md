@@ -115,7 +115,8 @@ Where the build differs from the original plan:
   their Apache logs over HTTPS to a front door (httpd) that now owns
   `127.0.0.1:8080`, into VictoriaLogs; GoAccess builds a report per service,
   Grafana has a Logs organization for raw records, and an MCP server lets
-  agents query them. The contract with the service VMs is in `LOGS.md`.
+  agents query them. A second MCP server does the same for the metrics
+  (#67). The contract with the service VMs is in `LOGS.md`.
   VictoriaLogs lives on `/local` (365 days, capped at 6 GiB) and is backed
   up to shire one day partition at a time (#66; "Backup" below). Its health
   is about 4 series per service plus 8.
@@ -394,6 +395,7 @@ A missing data point then always comes with a reason you can see.
   secrets/logs-ingest.htpasswd         0600, one bcrypt entry per service VM
   secrets/logs-reports-password        0600, plaintext, user "reports" on /reports/
   secrets/logs-mcp-token               0600, plaintext hex, the logs MCP server (MCP.md)
+  secrets/metrics-mcp-token            0600, plaintext hex, the metrics MCP server (MCP.md)
 ```
 
 ### Size budget (10 GB hard limit on shire)
