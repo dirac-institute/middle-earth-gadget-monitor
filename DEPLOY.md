@@ -105,7 +105,8 @@ closes.
 |---|---|---|
 | Live database | `/local/gadget-monitor/vm` | One year retention; series caps (20k per hour, 50k per day). The backup refuses to copy anything if it grows past 4.5 GiB |
 | Grafana state | `/local/gadget-monitor/grafana` | small |
-| Backups | `/service/shire/gadget-monitor/backup/{latest,daily}` | 2 × the live database, so under 10 GB |
+| Web logs | `/local/gadget-monitor/vl` | 365 days, capped at 6 GiB (oldest days dropped) |
+| Backups | `/service/shire/gadget-monitor/backup/{latest,daily,vl}` | 2 × the live database, plus about 1 × the logs. The logs aren't copied if that would pass 9.5 GB |
 | Disk tracker databases | `/service/shire/gadget-monitor/disk-tracker` (nothing on `/local`) | Per target, one database, `<name>.sqlite`, updated in place by each scan (about 550 bytes per directory, file names included; deleting it makes the next scan list everything again). During a scan its WAL file beside it grows with what the scan changes: as big as the database during the first scan, small after (README.md, "Disk tracker"). Outside the 10 GB budget (PLAN.md) |
 
 Today the database is a few MB. Growth comes from the number of distinct
@@ -127,6 +128,13 @@ The backup container runs `backup-once.sh` every hour at minute 7:
    a half-written copy is never mistaken for a good one.
 5. Once a day the same thing goes to `backup/daily/`, which gives one day of
    rollback if the live database is damaged.
+6. The web logs: each VictoriaLogs day partition that changed since its last
+   copy (today's, or an older one after a backfill) is snapshotted and
+   `rsync`ed to `backup/vl/YYYYMMDD/`, with its own `BACKUP_COMPLETE`. Days
+   VictoriaLogs has dropped (retention or its size cap) are removed from
+   shire. This runs even if the metrics backup failed, and is refused if the
+   logs plus the metrics backups would pass 9.5 GB. The **logs** value on
+   **Last backup** shows its age.
 
 A run that is still going (for example on a hung shire) causes the next one
 to be skipped, and each run has a 45-minute timeout. Status is reported every
@@ -145,7 +153,7 @@ podman exec gadget-monitor-backup /usr/local/bin/backup-once.sh
 | Local state | Backup on shire | `init.sh` does |
 |---|---|---|
 | has `.seeded` | any | nothing (normal re-run) |
-| empty | `latest/BACKUP_COMPLETE` exists | restores it and writes `.seeded` |
+| empty | `latest/BACKUP_COMPLETE` exists | restores it and the logs' complete days, and writes `.seeded` |
 | empty | nothing at all | stops; re-run with `--fresh` for a first deployment |
 | empty | something, but `latest` incomplete | stops; try `--restore-from=daily` |
 | empty | shire unreachable | stops; never starts fresh by accident |
@@ -166,6 +174,26 @@ mv /local/gadget-monitor /local/gadget-monitor.broken
 sudo ./init.sh                       # or --restore-from=daily
 podman compose up -d
 ```
+
+**Damaged logs only** (VictoriaLogs won't start, or its data is gone, while
+the metrics are fine): restore just the logs, with only VictoriaLogs stopped.
+`restore.sh vl` copies every complete day from `backup/vl` and skips a day
+whose copy was interrupted.
+
+```bash
+podman stop gadget-monitor-vl
+mv /local/gadget-monitor/vl /local/gadget-monitor/vl.broken
+sudo install -d -m 0750 -o astro-gadget -g astro-gadget /local/gadget-monitor/vl
+podman run --rm --user "$(id -u astro-gadget):$(id -g astro-gadget)" \
+    -v /local/gadget-monitor:/data:z \
+    -v /service/shire/gadget-monitor/backup:/shire:ro \
+    localhost/gadget-monitor/backup:latest /usr/local/bin/restore.sh vl
+podman start gadget-monitor-vl
+```
+
+Logs that arrived after the last hourly copy are lost from VictoriaLogs; the
+service VMs still have their last 30 days of raw files, which `logship
+backfill` can send again (LOGS.md).
 
 ## Verifying a deployment
 
