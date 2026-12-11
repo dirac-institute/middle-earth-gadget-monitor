@@ -107,6 +107,9 @@ for how, kw in [("?orgId=2", {"params": {"orgId": "2"}}),
     check(f"org=2: user1 isn't on the list: 403 with {how}", r.status_code == 403, str(r.status_code))
 r = u1.get(GATE + "/api/user?org%49d=2")
 check("org=2: an encoded ?org%49d=2 counts as orgId=2", r.status_code == 403, str(r.status_code))
+NS2 = "/apis/preferences.grafana.app/v1/namespaces/org-2/preferences/merged"
+r = u1.get(GATE + NS2)
+check("org=2: a path in namespace org-2 of Grafana's /apis is organization 2: 403 for user1", r.status_code == 403, str(r.status_code))
 r = u1.get(GATE + "/?orgId=2")
 check("org=2: the root of organization 2 is 403 for user1", r.status_code == 403, str(r.status_code))
 r = u1.get(GATE + "/api/user?orgId=1")
@@ -128,6 +131,8 @@ check("org=2: a spoofed X-Remote-User is overwritten", r.status_code == 200 and 
 r = u2.get(GATE + "/api/user")
 check("without org=2, user2 reaches Grafana anonymously too", r.status_code in (200, 401) and "user2" not in r.text,
       f"{r.status_code} {r.text[:200]}")
+r = u2.get(GATE + NS2)
+check("org=2: user2 reaches namespace org-2 of Grafana's /apis", r.status_code == 200, f"{r.status_code} {r.text[:200]}")
 r = u2.get(GATE + "/api/dashboards/home?orgId=2")
 check("org=2: what organization 2's rules don't list is 403 (deny ^/ org=2)", r.status_code == 403, str(r.status_code))
 

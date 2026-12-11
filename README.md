@@ -13,10 +13,10 @@ podman compose up -d --build
 The dashboards are at the VM's URL (the VM's reverse proxy terminates TLS and
 forwards to `127.0.0.1:8080`). Anyone with a UW NetID can view: the SAML
 gate (`saml/README.md`) logs people in and decides who may see what, by the
-lists of NetIDs in `compose.yaml` (`x-access`). The raw web logs, the
-traffic reports and the per-user dashboard are for the people on those
-lists. Grafana also has one `admin` account, for the API, whose password is
-on shire (see `SECRETS.md`). The service VMs also send their
+rules and NetIDs in `saml/rules.conf`; Grafana shows everyone the same
+anonymous Viewer. The raw web logs, the traffic reports and the per-user
+dashboard are for the NetIDs listed there. Grafana also has one `admin`
+account, whose password is on shire (see `SECRETS.md`). The service VMs also send their
 Apache logs here, for traffic reports and queries (see "Logs" below).
 
 ## Documents
@@ -61,7 +61,7 @@ Apache logs here, for traffic reports and queries (see "Logs" below).
   metrics storage" dashboards. Hosts overview is the landing page and shows
   only the hosts; whether the monitor itself is working (check status, SSH
   sessions, backups) is on Gadget collector internals, linked from its
-  toolbar. Grafana is reached through **router**, an httpd reverse proxy that
+  toolbar. Grafana is reached through the SAML gate and **router**, an httpd reverse proxy that
   also takes in the service VMs' logs (see "Logs").
 - The **disk tracker** (`disk_tracker/`, its own container) is a companion
   rather than a probe: once a day it walks a big shared directory tree
@@ -293,11 +293,10 @@ What counts as "logged in" and "active" is defined once, in
 
 The **Users** row on Hosts overview shows the daily and weekly counts. The
 **Users (admin)** dashboard has per-user usage over any time range, counting
-only active intervals. It lives in the **Admin** folder, which the Grafana
-entrypoint opens on every start to the NetIDs on the `users-dashboard` list
-in `compose.yaml` (`x-access`) and to admins, and to nobody else. The raw per-user series are
-still queryable by anyone who can reach Grafana's query API; that was judged
-acceptable, but no per-user ranking is shown publicly.
+only active intervals. Only the NetIDs on its rules in `saml/rules.conf` may
+open it (the gate goes by its uid, `gadget-users`, in the path). The raw
+per-user series are still queryable by anyone who can reach Grafana's query
+API; that was judged acceptable, but no per-user ranking is shown publicly.
 
 **Login probe** (built into the collector, not a file in `checks/`): every
 5 minutes, and every 15 after repeated timeouts, the collector opens a
@@ -565,7 +564,7 @@ record schema, responses.
   client's query string thrown away (C4). Bodies over 8 MiB get `413`, other
   methods `405`, and every other `/insert` or `/select` path `404`, so
   VictoriaLogs is never otherwise reachable from outside. `/reports/` serves
-  the GoAccess reports (the gate lets in the `logs` list of NetIDs),
+  the GoAccess reports (the gate lets in the NetIDs its rule lists),
   `/mcp/<token>` the MCP server; everything else goes
   to Grafana, WebSockets included. `router/httpd.conf` is commented for
   readers who don't know Apache's configuration language.
@@ -583,19 +582,20 @@ record schema, responses.
   anonymized. To rebuild one now:
   `podman exec gadget-monitor-goaccess rebuild <service>`.
 - **Grafana**: raw records carry client IPs, so the VictoriaLogs datasource
-  is in a second organization, **Logs**, whose members are the `logs` list
-  of NetIDs in `compose.yaml` (as Editors, for Explore) and the admins.
-  Switch organization (top left) to use Explore on it. The Grafana
-  entrypoint creates the organization and datasource, and sets its members,
-  on every start.
+  is in a second organization, **Logs** (number 2), which the anonymous
+  Viewer everyone else is can't enter. Open it at
+  `https://gadget.astro.washington.edu/?orgId=2`: the gate lets in the
+  NetIDs on its `org=2` rules, and only there tells Grafana who they are;
+  Grafana makes them Editors (for Explore) of Logs alone. The Grafana
+  entrypoint creates the organization and datasource on every start.
 - **mcp-logs** (`gadget-monitor-mcp-logs`) is VictoriaLogs' MCP server, for
   AI assistants: from anywhere through the router with a token (`MCP.md` says how
   to connect claude.ai, ChatGPT or Claude Code), and on `127.0.0.1:8081`
   without one for agents on this VM. `LOGS.md` has the query recipes.
 
 **Who may send, read the reports, or use the MCP server.** The reports and
-the Logs organization go by UW NetID: the `logs` list in `compose.yaml`
-(`x-access`; `saml/README.md`). Sending and the MCP server use two files
+the Logs organization go by UW NetID: the rules in `saml/rules.conf`
+(`saml/README.md`). Sending and the MCP server use two files
 in `/service/shire/gadget-monitor/secrets/` (mode 600, owned by
 astro-gadget; SECRETS.md):
 - `logs-ingest.htpasswd`: one bcrypt entry per service. Services keep the

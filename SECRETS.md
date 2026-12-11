@@ -55,7 +55,9 @@ that has a different password.
 To change it, write the new password to the file and run
 `podman compose restart grafana`.
 
-Anonymous visitors get read-only access (Viewer). The admin account is for
+Everyone who comes through the SAML gate is Grafana's anonymous Viewer
+(read-only), apart from the Logs organization (`saml/README.md`). The admin
+account, logged in at `/login`, is for
 editing datasources, users and settings.
 
 ## The SAML gate's key

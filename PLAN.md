@@ -122,10 +122,11 @@ Where the build differs from the original plan:
 - **Added after the plan: a SAML gate** (#64), the way in: it owns
   `127.0.0.1:8080` and passes the router what its rules allow. `saml/` is Apache
   with mod_auth_mellon: UW NetID login, then first-match allow/deny rules
-  per path (`saml/rules.conf`), with the user in `X-Remote-User`. Grafana
-  trusts that header (auth proxy) for who is in the Logs organization, who
-  sees the Users (admin) dashboard and who is an admin; the lists of NetIDs
-  are in `compose.yaml` (`x-access`). The reports need a NetID on a list
+  per path and Grafana organization (`saml/rules.conf`), with every NetID
+  written out there: all access control is in that one file. Grafana keeps
+  no lists: everyone is its anonymous Viewer, except on requests for the
+  Logs organization, where the gate names the user (`X-Remote-User`, auth
+  proxy) and Grafana makes them a member of Logs alone. The reports need a NetID on a list
   instead of a shared password; the MCP servers and log ingestion keep
   their own credentials. Logins work once the site is registered with UW's
   IdP; see `saml/README.md`.

@@ -69,8 +69,10 @@ unset cert
 #
 # org=N (saml/README.md, "Grafana's organizations"): the rule matches only a
 # request for Grafana organization N, i.e. with orgId=N or targetOrgId=N in
-# the query string (decoded, as Grafana decodes it) or an X-Grafana-Org-Id: N
-# header. Only those rules tell the upstream who the user is (X-Remote-User).
+# the query string (decoded, as Grafana decodes it), an X-Grafana-Org-Id: N
+# header, or a path in that organization's namespace in Grafana's newer API
+# (/apis/<group>/<version>/namespaces/org-N/...). Only those rules tell the
+# upstream who the user is (X-Remote-User).
 awk -v suffix="$USER_SUFFIX" '
 function fail(msg) {
     printf "gadget: %s line %d: %s\n", FILENAME, FNR, msg > "/dev/stderr"
@@ -92,7 +94,7 @@ NF == 0 { next }
     }
     cond = "%{REQUEST_URI} =~ m#" re "#"
     if (org != "")
-        cond = cond " && (unescape(%{QUERY_STRING}) =~ m#(^|&)(orgId|targetOrgId)=" org "(&|$)# || req('\''X-Grafana-Org-Id'\'') == '\''" org "'\'')"
+        cond = cond " && (unescape(%{QUERY_STRING}) =~ m#(^|&)(orgId|targetOrgId)=" org "(&|$)# || req('\''X-Grafana-Org-Id'\'') == '\''" org "'\'' || %{REQUEST_URI} =~ m#^/apis/[^/]+/[^/]+/namespaces/org-" org "/#)"
     body = ""
     if (action == "deny") {
         if (NF != first - 1) fail("deny takes only a regex (and org=)")

@@ -83,7 +83,6 @@ podman run -d --name "$gate" --network "$net" -p 127.0.0.1:8092:8080 --user 1000
     -e SAML_USER_SUFFIX=@example.com \
     -e SAML_SECURE_COOKIE=Off \
     -e SAML_RULES=/test/rules.conf \
-    -e SAML_GROUP_TESTERS="nobody user2" \
     -v "$here/rules.conf:/test/rules.conf:ro,z" \
     -v "$work/idp.xml:/etc/gadget-saml/idp-metadata.xml:ro,z" \
     localhost/gadget-monitor/saml:test >/dev/null
