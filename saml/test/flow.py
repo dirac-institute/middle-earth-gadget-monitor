@@ -88,8 +88,9 @@ check("last rule: an exact rule doesn't cover what is under it", r.status_code =
 
 u1 = login("user1", "/api/user")
 r = u1.get(GATE + "/api/user", headers={"X-Remote-User": "admin"})
-check("all: user1 reaches Grafana as user1@example.com, a spoofed header overwritten",
-      r.status_code == 200 and r.json().get("login") == "user1@example.com", f"{r.status_code} {r.text[:200]}")
+check("all: user1 reaches Grafana as its anonymous viewer, a spoofed header dropped",
+      r.status_code in (200, 401) and "user1" not in r.text and '"admin"' not in r.text,
+      f"{r.status_code} {r.text[:200]}")
 r = u1.get(GATE + "/api/dashboards/home")
 check("list: user1 isn't on /api/dashboards' list: 403", r.status_code == 403, str(r.status_code))
 r = u1.get(GATE + "/api/admin/settings")
@@ -99,10 +100,36 @@ check("all: user1 reaches Grafana's home page at the bare root", r.status_code =
       f"{r.status_code} {r.text[:200]}")
 r = u1.get(GATE + "/nowhere-ruled")
 check("last rule: an unlisted path is 403 when logged in", r.status_code == 403, str(r.status_code))
+for how, kw in [("?orgId=2", {"params": {"orgId": "2"}}),
+                ("?targetOrgId=2", {"params": {"targetOrgId": "2"}}),
+                ("X-Grafana-Org-Id: 2", {"headers": {"X-Grafana-Org-Id": "2"}})]:
+    r = u1.get(GATE + "/api/user", **kw)
+    check(f"org=2: user1 isn't on the list: 403 with {how}", r.status_code == 403, str(r.status_code))
+r = u1.get(GATE + "/api/user?org%49d=2")
+check("org=2: an encoded ?org%49d=2 counts as orgId=2", r.status_code == 403, str(r.status_code))
+r = u1.get(GATE + "/?orgId=2")
+check("org=2: the root of organization 2 is 403 for user1", r.status_code == 403, str(r.status_code))
+r = u1.get(GATE + "/api/user?orgId=1")
+check("org=1 isn't organization 2: user1 reaches Grafana anonymously", r.status_code in (200, 401) and "user1" not in r.text,
+      f"{r.status_code} {r.text[:200]}")
 
 u2 = login("user2", "/api/dashboards/home")
 r = u2.get(GATE + "/api/dashboards/home")
 check("list: user2 is on /api/dashboards' list", r.status_code == 200, f"{r.status_code} {r.text[:200]}")
+for how, kw in [("?orgId=2", {"params": {"orgId": "2"}}),
+                ("X-Grafana-Org-Id: 2", {"headers": {"X-Grafana-Org-Id": "2"}})]:
+    r = u2.get(GATE + "/api/user", **kw)
+    ok = r.status_code == 200 and r.json().get("login") == "user2@example.com" and r.json().get("orgId") == 2
+    check(f"org=2: user2 reaches Grafana as user2@example.com, in organization 2, with {how}", ok,
+          f"{r.status_code} {r.text[:200]}")
+r = u2.get(GATE + "/api/user", params={"orgId": "2"}, headers={"X-Remote-User": "admin"})
+check("org=2: a spoofed X-Remote-User is overwritten", r.status_code == 200 and r.json().get("login") == "user2@example.com",
+      f"{r.status_code} {r.text[:200]}")
+r = u2.get(GATE + "/api/user")
+check("without org=2, user2 reaches Grafana anonymously too", r.status_code in (200, 401) and "user2" not in r.text,
+      f"{r.status_code} {r.text[:200]}")
+r = u2.get(GATE + "/api/dashboards/home?orgId=2")
+check("org=2: what organization 2's rules don't list is 403 (deny ^/ org=2)", r.status_code == 403, str(r.status_code))
 
 # Grafana Live: the WebSocket upgrade goes through the gate.
 r = u1.get(GATE + "/api/live/ws", headers={

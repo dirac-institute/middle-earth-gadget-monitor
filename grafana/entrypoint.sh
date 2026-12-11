@@ -73,7 +73,18 @@ setup_logs_org() {
     fi && echo "gadget: Logs organization (id $org) has the VictoriaLogs datasource" \
        || echo "gadget: WARNING could not set up the VictoriaLogs datasource in the Logs organization" >&2
 }
-if [ -n "${pw:-}" ]; then
+if [ -n "${pw:-}" ] && [ ! -s "$DB" ]; then
+    # A new grafana.db. Grafana won't create its admin user while new users go
+    # to an organization that doesn't exist yet (GF_USERS_AUTO_ASSIGN_ORG_ID),
+    # so it runs once with them going to the main one, long enough to make
+    # the Logs organization, and is then stopped and started as usual.
+    echo "gadget: new database; starting Grafana once to make the Logs organization"
+    GF_USERS_AUTO_ASSIGN_ORG_ID=1 /run.sh "$@" > /dev/null 2>&1 &
+    first=$!
+    setup_logs_org
+    kill "$first"
+    wait "$first" || true
+elif [ -n "${pw:-}" ]; then
     setup_logs_org &
 fi
 unset pw
