@@ -90,28 +90,28 @@ There is one token, shared by everyone who uses the server. To change it
 ```bash
 sudo -u astro-gadget sh -c 'umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" \
     > /service/shire/gadget-monitor/secrets/logs-mcp-token'
-podman restart gadget-monitor-front
+podman restart gadget-monitor-router
 ```
 
-The front door reads the token once, at start. Everyone then needs the new
+The router reads the token once, at start. Everyone then needs the new
 URL or header. If the file is missing or isn't 32 to 128 hex digits, the
-front door logs a warning and `/mcp` refuses everyone.
+router logs a warning and `/mcp` refuses everyone.
 
 ## How it works
 
-`front` (`front/httpd.conf`) passes `/mcp/<token>`, or `/mcp` with the
+`router` (`router/httpd.conf`) passes `/mcp/<token>`, or `/mcp` with the
 right Bearer header, to the MCP server's `/mcp` endpoint (MCP's "streamable
 HTTP" transport) on the compose network, without the token. The MCP server
 queries VictoriaLogs on the compose network; VictoriaLogs itself is never
 reachable from outside. The token is plaintext on shire so that people who
-can become the service account can read it and hand it on; front keeps it
+can become the service account can read it and hand it on; the router keeps it
 only in memory (`/dev/shm`), as with the other secrets (SECRETS.md).
 
-front's request log goes to the systemd journal (LOGS.md), so it never
+The router's request log goes to the systemd journal (LOGS.md), so it never
 writes a token. For every path starting with `/mcp` it logs the path with
 the token masked (`/mcp/<redacted>`) and no query string; mod_proxy's error
 messages, which would name the path, are switched off there; and any such
-path that isn't an MCP route gets a 404 from front itself, never reaching
+path that isn't an MCP route gets a 404 from the router itself, never reaching
 Grafana (which logs the paths it doesn't find). So when the server is down,
-front's log shows the 500, 502 or 503 and, for a timeout, proxy_http's
+router's log shows the 500, 502 or 503 and, for a timeout, proxy_http's
 `AH01102` line, but not mod_proxy's usual explanation.

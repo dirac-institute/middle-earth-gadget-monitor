@@ -37,7 +37,7 @@ Apache logs here, for traffic reports and queries (see "Logs" below).
 ```
  arnor, gondor, shire               this VM (podman compose)
  ┌──────────────┐   one SSH session   ┌───────────┐  import  ┌─────────────────┐
- │ remote agent │◄═══════════════════►│ collector ├─────────►│ victoriametrics │◄── grafana ◄── front ◄── saml :8080
+ │ remote agent │◄═══════════════════►│ collector ├─────────►│ victoriametrics │◄── grafana ◄── router ◄── saml :8080
  │ (python3)    │   per host, kept    └───────────┘          └────────▲────────┘
  └──────────────┘   open; checks sent                          snapshot │
                     each cycle                                 ┌────────┴─┐
@@ -61,7 +61,7 @@ Apache logs here, for traffic reports and queries (see "Logs" below).
   metrics storage" dashboards. Hosts overview is the landing page and shows
   only the hosts; whether the monitor itself is working (check status, SSH
   sessions, backups) is on Gadget collector internals, linked from its
-  toolbar. Grafana is reached through **front**, an httpd front door that
+  toolbar. Grafana is reached through **router**, an httpd reverse proxy that
   also takes in the service VMs' logs (see "Logs").
 - The **disk tracker** (`disk_tracker/`, its own container) is a companion
   rather than a probe: once a day it walks a big shared directory tree
@@ -135,9 +135,10 @@ show a percent.
 ## Checking a dashboard
 
 Two tools in `tools/` answer "does this panel show what I expect?" from the
-VM, without a browser. Both read the live Grafana on `127.0.0.1:8083` (front,
-without the SAML gate) as the anonymous viewer; add `--admin` for the Admin folder (the password is read
-from shire with `sudo -u astro-gadget`). Deploy the dashboard first: they
+VM, without a browser. Both read the live Grafana on `127.0.0.1:8083` (router,
+without the SAML gate) as the anonymous viewer, which sees every dashboard (the SAML gate, not
+Grafana, keeps the Users (admin) dashboard to its list); `--admin` logs in as
+admin instead (the password is read from shire with `sudo -u astro-gadget`). Deploy the dashboard first: they
 show what Grafana is serving, not the JSON in your checkout.
 
 **Start with `tools/panel_data.py`.** It runs each panel's own queries
@@ -549,15 +550,15 @@ record schema, responses.
 
 ```
  service VM                            this VM
- ┌─────────┐ POST /insert/jsonline     ┌───────┐        ┌──────────────┐
- │ logship ├──── (Basic auth) ────────►│ front ├───────►│ victorialogs │◄── goaccess ──► /reports/
- └─────────┘   via the VM's proxy      │ :8080 │        └──────▲───────┘◄── grafana (Logs org)
-                                       └─┬─┬───┘               └────────── mcp-logs (MCP.md)
+ ┌─────────┐ POST /insert/jsonline     ┌────────┐       ┌──────────────┐
+ │ logship ├──── (Basic auth) ────────►│ router ├──────►│ victorialogs │◄── goaccess ──► /reports/
+ └─────────┘   via the VM's proxy      │ :8080  │       └──────▲───────┘◄── grafana (Logs org)
+                                       └─┬─┬────┘              └────────── mcp-logs (MCP.md)
                                          │ └──► grafana (everything else)
                                          └──► mcp-logs (/mcp/<token>, AI assistants)
 ```
 
-- **front** (`front/httpd.conf`, Apache httpd) sits behind the SAML gate,
+- **router** (`router/httpd.conf`, Apache httpd) sits behind the SAML gate,
   which owns `127.0.0.1:8080` and lets `/insert/` and `/mcp` through
   without a login (`saml/rules.conf`). `POST /insert/jsonline` with a valid sender password goes
   to VictoriaLogs, with the stream, time and message fields set here and the
@@ -566,7 +567,7 @@ record schema, responses.
   VictoriaLogs is never otherwise reachable from outside. `/reports/` serves
   the GoAccess reports (the gate lets in the `logs` list of NetIDs),
   `/mcp/<token>` the MCP server; everything else goes
-  to Grafana, WebSockets included. `front/httpd.conf` is commented for
+  to Grafana, WebSockets included. `router/httpd.conf` is commented for
   readers who don't know Apache's configuration language.
 - **victorialogs** (`gadget-monitor-vl`) keeps the records on
   `/local/gadget-monitor/vl`: 365 days, capped at 6 GiB (the oldest days go
@@ -588,7 +589,7 @@ record schema, responses.
   entrypoint creates the organization and datasource, and sets its members,
   on every start.
 - **mcp-logs** (`gadget-monitor-mcp-logs`) is VictoriaLogs' MCP server, for
-  AI assistants: from anywhere through front with a token (`MCP.md` says how
+  AI assistants: from anywhere through the router with a token (`MCP.md` says how
   to connect claude.ai, ChatGPT or Claude Code), and on `127.0.0.1:8081`
   without one for agents on this VM. `LOGS.md` has the query recipes.
 
@@ -603,9 +604,9 @@ astro-gadget; SECRETS.md):
   who can become the service account can read it and pass it on:
   `sudo -u astro-gadget cat /service/shire/gadget-monitor/secrets/logs-mcp-token`.
 
-`init.sh` creates them if missing. The front door reads both at start and
+`init.sh` creates them if missing. The router reads both at start and
 keeps them in memory, so a change needs
-`podman restart gadget-monitor-front`. To register a service (C10):
+`podman restart gadget-monitor-router`. To register a service (C10):
 
 ```bash
 sudo tools/logs_ingest_user.sh add <service>     # prints its password once
@@ -636,7 +637,7 @@ That is 4 series per service, and 8 more in all.
 
 **Testing** the gadget side needs no service VM: `tests/contract_test.sh`
 posts `tests/contract-v1.ndjson` (the C11 record and edge cases) through the
-front door and checks the responses and what VictoriaLogs stored.
+router and checks the responses and what VictoriaLogs stored.
 
 ## Collector metrics
 

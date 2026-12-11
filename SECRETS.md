@@ -8,8 +8,8 @@ into the containers that need them.
 |---|---|---|---|
 | SSH private key | `/service/shire/astro-gadget-ssh-key.key` | collector | infrastructure |
 | Grafana admin password | `/service/shire/gadget-monitor/secrets/grafana-admin-password` | grafana | `init.sh`, if missing |
-| Log senders (one bcrypt entry per service VM) | `/service/shire/gadget-monitor/secrets/logs-ingest.htpasswd` | front | `init.sh` (empty); `tools/logs_ingest_user.sh` |
-| Logs MCP token (plaintext hex) | `/service/shire/gadget-monitor/secrets/logs-mcp-token` | front | `init.sh`, if missing |
+| Log senders (one bcrypt entry per service VM) | `/service/shire/gadget-monitor/secrets/logs-ingest.htpasswd` | router | `init.sh` (empty); `tools/logs_ingest_user.sh` |
+| Logs MCP token (plaintext hex) | `/service/shire/gadget-monitor/secrets/logs-mcp-token` | router | `init.sh`, if missing |
 | SAML gate key and certificate | `/service/shire/gadget-monitor/secrets/saml-sp.{key,crt}` | saml | `tools/saml_sp_key.sh`, once |
 | Disk walker key (hex) | `/service/shire/gadget-monitor/secrets/disk-walker-key` | disk-tracker; the walker server on shire (root, locally) | `init.sh`, if missing |
 
@@ -93,10 +93,10 @@ There are two kinds (README.md, "Logs"):
   (`saml/README.md`), and the file, if it is still there, is unused.)
 
   To change it, write a new value (`MCP.md` has a one-liner) and restart
-  front. The token must be hex (32 to 128 digits), because it is written
+  router. The token must be hex (32 to 128 digits), because it is written
   into httpd's configuration.
 
-The front door reads both once, at start, into its tmpfs (memory): the
+The router reads both once, at start, into its tmpfs (memory): the
 ingest file as is, the token into its config. So a shire hang can't stall ingestion or Grafana, and a change
-takes effect at `podman restart gadget-monitor-front` (the ingest tool does
+takes effect at `podman restart gadget-monitor-router` (the ingest tool does
 that). A secret it can't read refuses everyone on its paths.

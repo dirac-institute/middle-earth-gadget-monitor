@@ -9,11 +9,11 @@
 #   logs-ingest.htpasswd    bcrypt, one user per service VM; used as is
 #                           (tools/logs_ingest_user.sh manages it)
 #   logs-mcp-token          plaintext hex; written into httpd's config as
-#                           MCP_TOKEN (front/httpd.conf)
+#                           MCP_TOKEN (router/httpd.conf)
 set -eu
 
-SRC=/run/secrets/front
-DST=/dev/shm/front
+SRC=/run/secrets/router
+DST=/dev/shm/router
 umask 077
 mkdir -p "$DST"
 

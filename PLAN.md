@@ -112,7 +112,7 @@ Where the build differs from the original plan:
   SSH (`conda/setup.sh`, its own Miniconda per location, conda-forge only).
   About 50 series.
 - **Added after the plan: web server logs** (#61). The service VMs send
-  their Apache logs over HTTPS to a front door (httpd) that now owns
+  their Apache logs over HTTPS to a router (httpd) that now owns
   `127.0.0.1:8080`, into VictoriaLogs; GoAccess builds a report per service,
   Grafana has a Logs organization for raw records, and an MCP server lets
   agents query them. The contract with the service VMs is in `LOGS.md`.
@@ -120,7 +120,7 @@ Where the build differs from the original plan:
   up to shire one day partition at a time (#66; "Backup" below). Its health
   is about 4 series per service plus 8.
 - **Added after the plan: a SAML gate** (#64), the way in: it owns
-  `127.0.0.1:8080` and passes front what its rules allow. `saml/` is Apache
+  `127.0.0.1:8080` and passes the router what its rules allow. `saml/` is Apache
   with mod_auth_mellon: UW NetID login, then first-match allow/deny rules
   per path (`saml/rules.conf`), with the user in `X-Remote-User`. Grafana
   trusts that header (auth proxy) for who is in the Logs organization, who

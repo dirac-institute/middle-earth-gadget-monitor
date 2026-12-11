@@ -185,7 +185,7 @@ else
 fi
 # The logs MCP server's token is plaintext, so whoever can become the
 # service account can read it and pass it on (SECRETS.md); hex, as
-# front/entrypoint.sh requires. (The web reports need a UW NetID instead.)
+# router/entrypoint.sh requires. (The web reports need a UW NetID instead.)
 # Also the disk tracker's key for its walker server on shire (README.md,
 # "Walker server"), hex too.
 for f in logs-mcp-token disk-walker-key; do

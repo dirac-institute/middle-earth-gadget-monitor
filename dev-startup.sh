@@ -44,6 +44,6 @@ export GADGET_SSH_KEY="$DEV/ssh-key"
 
 docker compose up -d --build --force-recreate
 echo
-# 8080 is the SAML gate, which needs UW's IdP; front on 8083 needs no login.
+# 8080 is the SAML gate, which needs UW's IdP; the router on 8083 needs no login.
 echo "Running at http://localhost:8083/  (admin password: admin)"
 echo "Stop with: docker compose down"

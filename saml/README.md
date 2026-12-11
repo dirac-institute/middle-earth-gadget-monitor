@@ -2,13 +2,13 @@
 
 The way in to the site. A reverse proxy that logs people in with their UW
 NetID (SAML, through UW's IdP) and lets them through to **one** upstream,
-front, by the rules in `rules.conf`. It's Apache with
+router, by the rules in `rules.conf`. It's Apache with
 [mod_auth_mellon](https://github.com/latchset/mod_auth_mellon)
-(`httpd.conf`). It does no routing between containers: front decides where
+(`httpd.conf`). It does no routing between containers: the router decides where
 a path goes.
 
 ```
-browser ──TLS──► VM's Apache ──► 127.0.0.1:8080 ──► saml ──► front ──► grafana, /reports/, /mcp, /insert/
+browser ──TLS──► VM's Apache ──► 127.0.0.1:8080 ──► saml ──► router ──► grafana, /reports/, /mcp, /insert/
                                                      │
                                                      └──► idp.u.washington.edu (browser redirects only)
 ```
@@ -89,11 +89,11 @@ lets a later matching section override an earlier one. The default
 - The usual `X-Forwarded-For`, `X-Forwarded-Host`; `Host` is passed as it
   came.
 
-Front passes the header on, and Grafana's
+Router passes the header on, and Grafana's
 [auth proxy](https://grafana.com/docs/grafana/latest/setup-grafana/configure-access/configure-authentication/auth-proxy/)
 trusts it (`GF_AUTH_PROXY_*` in `compose.yaml`). That is safe because
 nothing from outside reaches Grafana except through the gate, or through
-front's port for this VM's tools (`127.0.0.1:8083`), which drops the
+router's port for this VM's tools (`127.0.0.1:8083`), which drops the
 header. A request without it, such as `/api/health` or one on 8083, is
 Grafana's anonymous Viewer.
 
@@ -118,7 +118,7 @@ From `compose.yaml` (environment of the `saml` service):
 | Variable | Default | What |
 |---|---|---|
 | `SAML_BASE_URL` | (required) | The site's public URL, `https://${SVC_FQDN}`. The IdP sends the browser back to `<this>/saml/postResponse` |
-| `SAML_UPSTREAM` | `http://grafana:3000` | Where allowed requests go; `http://front:8080` in `compose.yaml` |
+| `SAML_UPSTREAM` | `http://grafana:3000` | Where allowed requests go; `http://router:8080` in `compose.yaml` |
 | `SAML_GROUP_<NAME>` | (none) | The NetIDs `@<name>` stands for in the rules, space-separated. `compose.yaml` sets `SAML_GROUP_LOGS` from `x-access` |
 | `SAML_USER_ATTRIBUTE` | `urn:oid:1.3.6.1.4.1.5923.1.1.1.6` | The SAML attribute that names the user (eduPersonPrincipalName) |
 | `SAML_USER_SUFFIX` | `@washington.edu` | Added to each NetID in `rules.conf` to match that attribute |
@@ -146,7 +146,7 @@ maintainer, who has a NetID and is a contact for the host name:
    throwaway one: `sudo tools/saml_sp_key.sh`, then
    `podman compose up -d --force-recreate saml`.
 2. **Get the metadata**: it is public at
-   <https://gadget.astro.washington.edu/saml/metadata> (front sends `/saml/`
+   <https://gadget.astro.washington.edu/saml/metadata> (router sends `/saml/`
    to the gate), so the registry can fetch it from there. That URL is also
    the entity ID.
 3. **Register it** in UW's SP Registry,
@@ -171,7 +171,7 @@ so check the registry's own instructions as you go.
 With the gate in front, nobody can open Grafana or the reports until the
 registration above is done: UW's IdP refuses logins for a site it doesn't
 know. The `bypass` paths (log ingestion, the MCP servers, `/api/health`,
-`/saml/metadata`) work regardless, and on this VM front's
+`/saml/metadata`) work regardless, and on this VM router's
 `http://127.0.0.1:8083` has everything without a login. So register first,
 then deploy this; or deploy, register (the metadata URL works), and live
 with the site being closed in between.

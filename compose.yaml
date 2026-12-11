@@ -6,15 +6,15 @@
 # All containers run as the service account from service.conf:
 #   saml             the SAML gate, published on 127.0.0.1:8080: UW NetID
 #                    login and per-path rules (saml/rules.conf), in front
-#                    of front (saml/README.md)
-#   front            routes Grafana, log ingestion and the web reports
-#                    (front/httpd.conf); also on 127.0.0.1:8083, without
+#                    of the router (saml/README.md)
+#   router           routes Grafana, log ingestion and the web reports
+#                    (router/httpd.conf); also on 127.0.0.1:8083, without
 #                    the gate, for tools on this VM
 #   victoriametrics  time-series database (data on local disk)
 #   victorialogs     web server logs from the service VMs (README.md, "Logs")
 #   goaccess         a traffic report per service from those logs, at /reports/
-#   mcp-logs         MCP server for querying those logs (front /mcp, 127.0.0.1:8081)
-#   grafana          dashboards, reached through front
+#   mcp-logs         MCP server for querying those logs (router /mcp, 127.0.0.1:8081)
+#   grafana          dashboards, reached through the router
 #   collector        runs checks on the targets over persistent SSH sessions
 #   backup           hourly/daily backups of local state to /service/shire
 #   disk-tracker     daily scan of who uses the space on shire's big disks
@@ -26,20 +26,6 @@
 # and the host. There are no defaults; missing values make compose fail.
 
 name: gadget-monitor
-
-# Who may see what, by UW NetID. Each list is used by both the SAML gate
-# (paths, @groups in saml/rules.conf) and Grafana (organizations, folders,
-# grafana/entrypoint.sh), so it is written once here. Space-separated; a
-# change takes `podman compose up -d saml grafana`.
-x-access:
-  # GoAccess reports (/reports/) and the Logs organization in Grafana: raw
-  # web logs, with client IPs.
-  logs: &access-logs "ncaplar ajc26 jkubica mmd11 mtauraso seanmcgu smcampos"
-  # The Users (admin) dashboard: per-user usage of arnor and gondor.
-  users-dashboard: &access-users-dashboard "mtauraso ajc26 jkubica mjuric jrad"
-  # Grafana administrators, in every organization. Through the gate the
-  # password login can't be used from a browser (README.md, "Access").
-  grafana-admins: &access-grafana-admins "mtauraso"
 
 services:
   victoriametrics:
@@ -84,19 +70,19 @@ services:
     labels:
       idac.service: gadget-monitor
 
-  front:
+  router:
     build:
-      context: front
-    image: localhost/gadget-monitor/front:latest
-    container_name: gadget-monitor-front
+      context: router
+    image: localhost/gadget-monitor/router:latest
+    container_name: gadget-monitor-router
     user: "${SVC_UID}:${SVC_GID}"
     # The image's SIGWINCH is a graceful stop, which waits for open Grafana
     # connections and gets killed after 10 s; SIGTERM stops at once, so a
     # restart (tools/logs_ingest_user.sh) is a second or two of 503s.
     stop_signal: SIGTERM
     volumes:
-      # The log credentials, read into /dev/shm at start (front/entrypoint.sh).
-      - "${GADGET_SHIRE_DIR}/secrets:/run/secrets/front:ro"
+      # The log credentials, read into /dev/shm at start (router/entrypoint.sh).
+      - "${GADGET_SHIRE_DIR}/secrets:/run/secrets/router:ro"
       - "${GADGET_LOCAL_DIR}/goaccess/reports:/srv/reports:ro,z"
     ports:
       # 8080 (the gate's upstream) isn't published: the site goes through the
@@ -118,14 +104,14 @@ services:
     environment:
       GADGET_VL_URL: http://victorialogs:9428
     volumes:
-      # state/ (GoAccess databases, cursors) and reports/, which front serves.
+      # state/ (GoAccess databases, cursors) and reports/, which the router serves.
       - "${GADGET_LOCAL_DIR}/goaccess:/srv/goaccess:z"
     restart: unless-stopped
     labels:
       idac.service: gadget-monitor
 
   # Lets AI assistants query the logs (MCP.md, LOGS.md): from outside through
-  # front's /mcp with a token, and from agents on this VM on the loopback
+  # the router's /mcp with a token, and from agents on this VM on the loopback
   # port. Its tools only read; VictoriaLogs' write paths aren't among them.
   mcp-logs:
     image: ghcr.io/victoriametrics/mcp-victorialogs:v1.11.0
@@ -161,20 +147,26 @@ services:
       GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
       GF_NEWS_NEWS_FEED_ENABLED: "false"
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/hosts-overview.json
-      # Who is logged in, from the SAML gate: <netid>@washington.edu. A
-      # request without the header (front's 8083, the gate's bypass paths)
-      # is the anonymous Viewer above. Nothing but the gate and front's 8083,
-      # which drops the header, reaches Grafana from outside the containers.
+      # Grafana keeps no lists of who may see what: the SAML gate does
+      # (saml/rules.conf). Nearly every request reaches Grafana without a
+      # user, as the anonymous Viewer of the main organization above. Only
+      # requests for the Logs organization (org=2 rules) carry the user, as
+      # <netid>@washington.edu in X-Remote-User, and Grafana makes each such
+      # user, on their first visit, an Editor (Explore needs it) of the Logs
+      # organization and of nothing else (auto_assign_org_id; the entrypoint
+      # checks that the Logs organization is number 2). Nothing but the gate
+      # and the router's 8083, which drops the header, reaches Grafana from
+      # outside the containers.
       GF_AUTH_PROXY_ENABLED: "true"
       GF_AUTH_PROXY_HEADER_NAME: X-Remote-User
       GF_AUTH_PROXY_HEADER_PROPERTY: username
       GF_AUTH_PROXY_AUTO_SIGN_UP: "true"
-      # Grafana's "Sign out" also ends the SAML session.
+      GF_USERS_AUTO_ASSIGN_ORG: "true"
+      GF_USERS_AUTO_ASSIGN_ORG_ID: "2"
+      GF_USERS_AUTO_ASSIGN_ORG_ROLE: Editor
+      # Grafana's "Sign out" (shown in the Logs organization) also ends the
+      # SAML session.
       GF_AUTH_SIGNOUT_REDIRECT_URL: "https://${SVC_FQDN}/saml/logout?ReturnTo=https://${SVC_FQDN}/"
-      # x-access above; grafana/entrypoint.sh applies them on every start.
-      GADGET_ACCESS_LOGS: *access-logs
-      GADGET_ACCESS_USERS_DASHBOARD: *access-users-dashboard
-      GADGET_ACCESS_GRAFANA_ADMINS: *access-grafana-admins
     volumes:
       - "${GADGET_LOCAL_DIR}/grafana:/var/lib/grafana:z"
       - "${GADGET_SHIRE_DIR}/secrets:/run/secrets/grafana:ro"
@@ -183,7 +175,7 @@ services:
       idac.service: gadget-monitor
 
   # The way in: logs people in with their UW NetID (SAML) and passes them on
-  # to front by the rules in saml/rules.conf.
+  # to the router by the rules in saml/rules.conf.
   saml:
     build:
       context: saml
@@ -192,9 +184,7 @@ services:
     user: "${SVC_UID}:${SVC_GID}"
     environment:
       SAML_BASE_URL: "https://${SVC_FQDN}"
-      SAML_UPSTREAM: http://front:8080
-      # @logs in rules.conf (x-access above).
-      SAML_GROUP_LOGS: *access-logs
+      SAML_UPSTREAM: http://router:8080
     volumes:
       # The SP key and certificate, read into /dev/shm at start.
       - "${GADGET_SHIRE_DIR}/secrets:/run/secrets/saml:ro"
@@ -271,7 +261,7 @@ services:
       - "${GADGET_SSH_KEY}:/run/secrets/ssh-key:ro"
       # The walker server's key (via = "server"), disk-walker-key, read at
       # each connection; the server on shire reads the same file. The whole
-      # directory, as for front: root can't stat a file in it (root_squash).
+      # directory, as for the router: root can't stat a file in it (root_squash).
       - "${GADGET_SHIRE_DIR}/secrets:/run/secrets/gadget:ro"
       # Databases are built and queried here, on shire: a big tree's
       # database doesn't fit on /local.

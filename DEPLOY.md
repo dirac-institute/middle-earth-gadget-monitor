@@ -26,7 +26,7 @@ Then verify:
 podman ps                                   # eleven gadget-monitor-* containers, Up
 podman logs gadget-monitor-collector        # "<host>: agent up ..." for arnor, gondor, shire
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/api/health   # 200, through the SAML gate
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8083/   # 200, front without the gate
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8083/   # 200, router without the gate
 ```
 
 Open the site, check that the **Hosts overview** dashboard shows data for
@@ -54,11 +54,11 @@ internals** shows an age under an hour.
 | `grafana/` | Grafana image: provisioned datasource and dashboards, entrypoint that syncs the admin password and applies the access lists (admins, the Logs organization's members, who sees the Admin folder), VictoriaLogs datasource plugin, dashboard generators (`gen_hosts_overview.py`, `gen_websites.py`, `gen_postgres.py`, `gen_jupyterhub.py`, `gen_service_vms.py`, `gen_collector_internals.py`, `gen_metrics_storage.py`, `gen_nfs_server.py`, `gen_users.py`, sharing `user_usage.py`) |
 | `monitoring/` | Service VM monitor image and its compose settings (`monitoring/compose.yaml`, pulled into `compose.yaml` with `extends`): this VM's CPU, memory and disks on port 9110. The same folder goes into other service repos; see `monitoring/README.md` |
 | `disk_tracker/` | Disk tracker image: `tracker.py` (daily incremental scan into one SQLite database per target, metrics), `walker.py` (sent to the host: stats the directories it is sent, lists the changed ones and lstats the files of the others; Python 3.9, stdlib only), `query.py` (asks a database); `server/` (the walker server, run as root on shire itself, not part of this stack); config in `config/disk_tracker.toml`. See README.md, "Disk tracker" |
-| `front/` | Front door image (httpd): `httpd.conf` routes Grafana, log ingestion and the reports; `entrypoint.sh` reads the log credentials off shire into its tmpfs |
+| `router/` | Router image (httpd): `httpd.conf` routes Grafana, log ingestion and the reports; `entrypoint.sh` reads the log credentials off shire into its tmpfs |
 | `goaccess/` | GoAccess image: `reports.sh`, the per-service report loop and `rebuild` |
 | `LOGS.md`, `.mcp.json` | Querying the logs (and the contract with the service VMs); the MCP server registered for Claude Code |
 | `tests/` | `contract_test.sh` and its fixture: the log pipeline against the contract |
-| `saml/` | SAML gate image: UW NetID login and per-path rules (`rules.conf`), in front of front. Who is on which list of NetIDs is in `compose.yaml` (`x-access`). See `saml/README.md` |
+| `saml/` | SAML gate image: UW NetID login and per-path rules (`rules.conf`), in front of the router. Who is on which list of NetIDs is in `compose.yaml` (`x-access`). See `saml/README.md` |
 | `backup/` | Backup image: `backup-loop.sh` (scheduler), `backup-once.sh`, `restore.sh`, vmbackup/vmrestore binaries |
 | `dev-startup.sh` | Local development with Docker |
 | `tools/` | Checking dashboards from the VM: `panel_data.py` (what each panel would draw, as text), `screenshot.sh` (PNG of a panel or dashboard); `logs_ingest_user.sh` (log senders), `saml_sp_key.sh` (the SAML gate's key, once). Not deployed; see README.md, "Checking a dashboard", and `saml/README.md` |
@@ -68,9 +68,9 @@ internals** shows an age under an hour.
 | Container | Image | Data | Network |
 |---|---|---|---|
 | `gadget-monitor-vm` | `victoriametrics/victoria-metrics` (pinned) | `/local/gadget-monitor/vm` | compose network only |
-| `gadget-monitor-front` | built from `front/` (httpd) | none (log credentials read into its tmpfs at start) | from the gate; `127.0.0.1:8083` for tools on this VM |
+| `gadget-monitor-router` | built from `router/` (httpd) | none (log credentials read into its tmpfs at start) | from the gate; `127.0.0.1:8083` for tools on this VM |
 | `gadget-monitor-vl` | `victoriametrics/victoria-logs` (pinned) | `/local/gadget-monitor/vl` | compose network only |
-| `gadget-monitor-grafana` | built from `grafana/` | `/local/gadget-monitor/grafana` | compose network (through the gate and front) |
+| `gadget-monitor-grafana` | built from `grafana/` | `/local/gadget-monitor/grafana` | compose network (through the gate and the router) |
 | `gadget-monitor-goaccess` | built from `goaccess/` | `/local/gadget-monitor/goaccess` | compose network |
 | `gadget-monitor-saml` | built from `saml/` | none (its SP key is copied to `/dev/shm` at start) | `127.0.0.1:8080`, the way in |
 | `gadget-monitor-mcp-logs` | `victoriametrics/mcp-victorialogs` (pinned) | none | `127.0.0.1:8081` |
@@ -233,7 +233,7 @@ backfill` can send again (LOGS.md).
    only the gadget-monitor folder.
 8. Logs: `podman logs gadget-monitor-grafana` also says `Logs organization
    (id N) has the VictoriaLogs datasource`, and `podman logs
-   gadget-monitor-front` counts the senders and says `/mcp` is open
+   gadget-monitor-router` counts the senders and says `/mcp` is open
    (otherwise a WARNING names the secret it couldn't read).
    `https://<host>/mcp` answers 404 without the token. With a
    temporary sender, `tests/contract_test.sh` passes (CLAUDE.md, "Testing").
@@ -247,7 +247,7 @@ backfill` can send again (LOGS.md).
 
 `restart: unless-stopped` only brings the containers back after a reboot
 because `init.sh` enables `podman-restart.service`. By default that unit
-waits only for the network, not for NFS. Six containers (front, grafana, saml,
+waits only for the network, not for NFS. Six containers (router, grafana, saml,
 collector, backup, disk-tracker) bind-mount paths on `/service/shire`. If
 one starts before the share is mounted, it fails; that fails the whole
 `podman-restart.service`, and systemd then kills the other containers'
@@ -291,7 +291,7 @@ others) mounted, and `Reached target remote-fs.target`, before
 | UW's login page says the site isn't known, or the gate's log shows a signature error | The site isn't registered with UW's IdP yet, or UW changed its certificate: `saml/README.md`, "Registering with UW". Meanwhile `http://127.0.0.1:8083` on this VM has everything without a login |
 | A Grafana page is broken or empty, often after a Grafana upgrade, and the gate's log shows 403 for a path | Every path is listed in `saml/rules.conf` and the rest is denied, so a path Grafana started using isn't on the list yet. Add it to a Grafana rule there and run `podman compose up -d --build saml` |
 | Someone gets 403, or doesn't see the Logs organization or the Users (admin) dashboard | They aren't on the list in `compose.yaml` (`x-access`); `podman logs gadget-monitor-grafana` shows the lists as applied |
-| A service's **Time since last log record** keeps climbing | The service stopped sending. On its VM, `podman logs` of its logship container: `401` means its password (`tools/logs_ingest_user.sh list` here, its secret file there); connection errors, this VM or its proxy. Here, `podman logs gadget-monitor-front` shows each POST and its status |
+| A service's **Time since last log record** keeps climbing | The service stopped sending. On its VM, `podman logs` of its logship container: `401` means its password (`tools/logs_ingest_user.sh list` here, its secret file there); connection errors, this VM or its proxy. Here, `podman logs gadget-monitor-router` shows each POST and its status |
 | Records sent but not in VictoriaLogs | **Log rows ingested and dropped** says why: `too_old`/`too_new` timestamps outside the window, `invalid_request` a line that isn't JSON. `podman logs gadget-monitor-vl` names the offending line |
 | A GoAccess report is stale | `podman logs gadget-monitor-goaccess`. Late records only appear after the 03:30 rebuild; `podman exec gadget-monitor-goaccess rebuild <service>` rebuilds now |
 | Can't log in as admin | Through the gate, log in with a NetID on the `grafana-admins` list instead: Grafana takes the gate's user over a password login. The `admin` password works on `http://127.0.0.1:8083` and for the API. It is re-applied from shire on every Grafana start: `sudo -u astro-gadget cat /service/shire/gadget-monitor/secrets/grafana-admin-password` |
@@ -305,6 +305,6 @@ others) mounted, and `Reached target remote-fs.target`, before
   account with an NFS home on the targets. The persistent-session design
   exists because of that NFS home (see PLAN.md).
 - **If shire hangs while containers are starting** (for example at boot),
-  the containers that mount it (front, grafana, collector, backup,
+  the containers that mount it (router, grafana, collector, backup,
   disk-tracker) can't start
   until it recovers. Once running, only the backup container touches shire.
