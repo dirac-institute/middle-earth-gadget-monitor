@@ -11,7 +11,7 @@ needed. `LOGS.md` is the reference for querying the web logs.
 
 - The production stack runs from `/root/middle-earth-gadget-monitor` (podman
   compose project `gadget-monitor`, containers `gadget-monitor-{router,vm,vl,
-  grafana,collector,goaccess,mcp-logs,backup,saml,disk-tracker,service-vm}`). The way in
+  grafana,collector,goaccess,mcp-logs,mcp-metrics,backup,saml,disk-tracker,service-vm}`). The way in
   is the SAML gate (UW NetID login) at `127.0.0.1:8080`, behind the VM's
   reverse proxy at https://gadget.astro.washington.edu/; it passes requests
   to the router (Grafana, log ingestion, reports). The router is also on

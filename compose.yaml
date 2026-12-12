@@ -14,6 +14,8 @@
 #   victorialogs     web server logs from the service VMs (README.md, "Logs")
 #   goaccess         a traffic report per service from those logs, at /reports/
 #   mcp-logs         MCP server for querying those logs (router /mcp, 127.0.0.1:8081)
+#   mcp-metrics      MCP server for querying the metrics (router /mcp-metrics,
+#                    127.0.0.1:8082)
 #   grafana          dashboards, reached through the router
 #   collector        runs checks on the targets over persistent SSH sessions
 #   backup           hourly/daily backups of local state to /service/shire
@@ -123,6 +125,28 @@ services:
       VL_INSTANCE_ENTRYPOINT: http://victorialogs:9428
     ports:
       - "127.0.0.1:8081:8081"
+    restart: unless-stopped
+    labels:
+      idac.service: gadget-monitor
+
+  # The same for the metrics (MCP.md), on the router's /mcp-metrics with a token of
+  # its own, since the logs hold client IPs and the metrics don't. All its
+  # tools only read (checked for v1.21.0: no import, delete or admin tool).
+  mcp-metrics:
+    image: ghcr.io/victoriametrics/mcp-victoriametrics:v1.21.0
+    container_name: gadget-monitor-mcp-metrics
+    user: "${SVC_UID}:${SVC_GID}"
+    environment:
+      MCP_SERVER_MODE: http
+      MCP_LISTEN_ADDR: ":8082"
+      VM_INSTANCE_ENTRYPOINT: http://victoriametrics:8428
+      VM_INSTANCE_TYPE: single
+      # Setting this replaces the server's default list, so that list (the
+      # first six, for v1.21.0) is repeated here. alerts and rules ask
+      # vmalert, which this stack doesn't run; they only return errors.
+      MCP_DISABLED_TOOLS: export,flags,metric_relabel_debug,downsampling_filters_debug,retention_filters_debug,test_rules,alerts,rules
+    ports:
+      - "127.0.0.1:8082:8082"
     restart: unless-stopped
     labels:
       idac.service: gadget-monitor

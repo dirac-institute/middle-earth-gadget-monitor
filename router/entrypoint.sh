@@ -10,6 +10,7 @@
 #                           (tools/logs_ingest_user.sh manages it)
 #   logs-mcp-token          plaintext hex; written into httpd's config as
 #                           MCP_TOKEN (router/httpd.conf)
+#   metrics-mcp-token       the same, as METRICS_MCP_TOKEN
 set -eu
 
 SRC=/run/secrets/router
@@ -33,15 +34,21 @@ else
 fi
 mv -f "$DST/logs-ingest.htpasswd.tmp" "$DST/logs-ingest.htpasswd"
 
+# define_token SECRET NAME PATH: add `Define NAME <token>` to httpd's config.
 # The token goes into the config verbatim, so only hex is accepted. Without a
-# good one, a random token nobody knows keeps /mcp shut.
-if token=$(read_secret logs-mcp-token) && echo "$token" | grep -qxE '[0-9a-f]{32,128}'; then
-    echo "gadget: /mcp open to the logs-mcp-token holder"
-else
-    [ -z "${token:-}" ] || echo "gadget: WARNING logs-mcp-token is not 32-128 hex digits; /mcp is shut" >&2
-    token=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
-fi
-echo "Define MCP_TOKEN $token" > "$DST/mcp-token.conf"
-unset token
+# good one, a random token nobody knows keeps PATH shut.
+define_token() {
+    if token=$(read_secret "$1") && echo "$token" | grep -qxE '[0-9a-f]{32,128}'; then
+        echo "gadget: $3 open to the $1 holder"
+    else
+        [ -z "${token:-}" ] || echo "gadget: WARNING $1 is not 32-128 hex digits; $3 is shut" >&2
+        token=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    fi
+    echo "Define $2 $token" >> "$DST/mcp-token.conf"
+    unset token
+}
+: > "$DST/mcp-token.conf"
+define_token logs-mcp-token MCP_TOKEN /mcp
+define_token metrics-mcp-token METRICS_MCP_TOKEN /mcp-metrics
 
 exec "$@"

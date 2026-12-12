@@ -183,12 +183,12 @@ else
     as_svc 60 sh -c 'umask 077; : > "$1"' _ "$SHIRE_DIR/secrets/logs-ingest.htpasswd"
     echo "  added empty logs-ingest.htpasswd"
 fi
-# The logs MCP server's token is plaintext, so whoever can become the
-# service account can read it and pass it on (SECRETS.md); hex, as
+# The MCP servers' tokens are plaintext, so whoever can become the service
+# account can read them and pass them on (SECRETS.md); hex, as
 # router/entrypoint.sh requires. (The web reports need a UW NetID instead.)
 # Also the disk tracker's key for its walker server on shire (README.md,
 # "Walker server"), hex too.
-for f in logs-mcp-token disk-walker-key; do
+for f in logs-mcp-token metrics-mcp-token disk-walker-key; do
     if as_svc 60 test -s "$SHIRE_DIR/secrets/$f"; then
         echo "  ok   $f present"
     else

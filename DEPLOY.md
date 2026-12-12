@@ -56,7 +56,7 @@ internals** shows an age under an hour.
 | `disk_tracker/` | Disk tracker image: `tracker.py` (daily incremental scan into one SQLite database per target, metrics), `walker.py` (sent to the host: stats the directories it is sent, lists the changed ones and lstats the files of the others; Python 3.9, stdlib only), `query.py` (asks a database); `server/` (the walker server, run as root on shire itself, not part of this stack); config in `config/disk_tracker.toml`. See README.md, "Disk tracker" |
 | `router/` | Router image (httpd): `httpd.conf` routes Grafana, log ingestion and the reports; `entrypoint.sh` reads the log credentials off shire into its tmpfs |
 | `goaccess/` | GoAccess image: `reports.sh`, the per-service report loop and `rebuild` |
-| `LOGS.md`, `.mcp.json` | Querying the logs (and the contract with the service VMs); the MCP server registered for Claude Code |
+| `LOGS.md`, `MCP.md`, `.mcp.json` | Querying the logs (and the contract with the service VMs); connecting AI assistants to the logs and metrics MCP servers; the two servers registered for Claude Code |
 | `tests/` | `contract_test.sh` and its fixture: the log pipeline against the contract |
 | `saml/` | SAML gate image: UW NetID login and per-path rules (`rules.conf`), in front of the router. All of who may see what, NetIDs included, is in `rules.conf`. See `saml/README.md` |
 | `backup/` | Backup image: `backup-loop.sh` (scheduler), `backup-once.sh`, `restore.sh`, vmbackup/vmrestore binaries |
@@ -74,6 +74,7 @@ internals** shows an age under an hour.
 | `gadget-monitor-goaccess` | built from `goaccess/` | `/local/gadget-monitor/goaccess` | compose network |
 | `gadget-monitor-saml` | built from `saml/` | none (its SP key is copied to `/dev/shm` at start) | `127.0.0.1:8080`, the way in |
 | `gadget-monitor-mcp-logs` | `victoriametrics/mcp-victorialogs` (pinned) | none | `127.0.0.1:8081` |
+| `gadget-monitor-mcp-metrics` | `victoriametrics/mcp-victoriametrics` (pinned) | none | `127.0.0.1:8082` |
 | `gadget-monitor-collector` | built from `collector/Dockerfile` | none (the SSH key is copied to its tmpfs at start) | outbound SSH |
 | `gadget-monitor-backup` | built from `backup/` | `/local/gadget-monitor`, shire `backup/` | compose network |
 | `gadget-monitor-disk-tracker` | built from `disk_tracker/Dockerfile` | shire `disk-tracker/` | outbound SSH (or to the walker server on shire, port 9120), compose network |
@@ -233,9 +234,11 @@ backfill` can send again (LOGS.md).
    `/reports/` and the Users (admin) dashboard.
 8. Logs: `podman logs gadget-monitor-grafana` also says `Logs organization
    (id N) has the VictoriaLogs datasource`, and `podman logs
-   gadget-monitor-router` counts the senders and says `/mcp` is open
-   (otherwise a WARNING names the secret it couldn't read).
-   `https://<host>/mcp` answers 404 without the token. With a
+   gadget-monitor-router` counts the senders and says `/mcp` and
+   `/mcp-metrics` are open (otherwise a WARNING names the secret it
+   couldn't read). `https://<host>/mcp` and `https://<host>/mcp-metrics`
+   answer 404 without their tokens; with them, the `initialize` call in
+   `MCP.md` answers (`VictoriaLogs`, `VictoriaMetrics`). With a
    temporary sender, `tests/contract_test.sh` passes (CLAUDE.md, "Testing").
    On Gadget collector internals, **Logs probe** is `OK`.
 9. Reboot the VM. Afterwards `podman ps` shows all eleven containers again,
