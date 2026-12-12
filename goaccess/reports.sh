@@ -10,7 +10,7 @@
 # Each service has a GoAccess database (state/<service>/db) and a cursor, the
 # end of the last window added (state/<service>/cursor). An update feeds the
 # records from the cursor to 2 minutes ago, in time order. Records that
-# arrive with an earlier time (a backfill, a delayed delivery) only reach the
+# arrive with an earlier time (an import, a delayed delivery) only reach the
 # report at the next rebuild, which replays all of retention a day at a time.
 # Test records (source:test) and lines the sender couldn't parse are left
 # out; client IPs are anonymized.

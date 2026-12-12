@@ -26,7 +26,7 @@ like `status:>=500` work too). Useful filters:
 |---|---|
 | `service:<name>` | One service, by its name in `config/service_vms.toml` |
 | `logtype:access` / `logtype:error` | Which Apache log |
-| `source:live` | The running service. `legacy` is backfill, `test` connectivity checks: leave both out of traffic figures |
+| `source:live` | The running service. `test` is connectivity checks: leave it out of traffic figures. `legacy` is reserved for old logs imported on this VM (C6; none yet) |
 | `-parse_error:*` | Leave out lines the sender couldn't parse |
 
 ## Querying
@@ -74,14 +74,15 @@ Every place a service's Apache log lines, or anything made from them, stay
 on disk. Raw lines build up in two places only: the service VM's own log
 files (30 days) and VictoriaLogs on this VM (365 days, 6 GiB).
 
-**On each service VM** (the logship plan, #62; the contract doesn't fix
-these, so check the service repo for the current values):
+**On each service VM** (logship, from
+[middle-earth-service-example](https://github.com/dirac-institute/middle-earth-service-example);
+the contract doesn't fix these, so check the service repo for the current
+values). `LOG_DIR` is `/var/log/<service account>/apache`:
 
 | What | Where | Holds | Bounded by |
 |---|---|---|---|
-| Apache's own log files, the record of truth | `/var/log/<service account>/apache/{access,error}.YYYY-MM-DD.log` (`LOG_DIR`), one pair per UTC day | Raw lines, unparsed, real client IPs | logship deletes files older than `LOGSHIP_KEEP_DAYS` (30) |
-| logship's disk buffer | `LOGSHIP_STATE_DIR` (`/var/lib/logship` in the container) | Parsed records not yet accepted by this VM, plus Vector's read positions | 1 GiB; fills only while this VM is unreachable, then blocks |
-| Backfill rejects and scratch copies | wherever the operator ran the backfill | Legacy lines that failed to parse, and the copied legacy files | By hand |
+| The spool: minute files not yet accepted | `LOG_DIR/spool/{access,error}.YYYY-MM-DD.HHMM`, one file per UTC minute | Apache's lines as written (tab-separated fields, real client IPs) | Normally just the current minute; grows only while this VM is unreachable |
+| The daily archives, the record of truth | `LOG_DIR/{access,error}.YYYY-MM-DD.log`, one pair per UTC day | The same lines, once this VM has accepted them | logship deletes files older than `LOGSHIP_KEEP_DAYS` (30) |
 
 **On this VM** (this repo):
 
@@ -98,7 +99,7 @@ store no results, and ingestion has no spool on this side (a request is
 either stored or refused). What an AI assistant connected through the MCP
 server reads ends up in that service's chat history, outside this VM.
 
-## Interface contract v1
+## Interface contract v1.1
 
 This section is word-for-word identical in the service VM plan and the gadget VM plan. Neither side may rely on anything about the other that is not written here.
 
@@ -112,7 +113,7 @@ HTTP Basic auth. The username is the service name (the `service` field, C5). The
 
 ### C3. Request body
 
-One JSON object per line (NDJSON), UTF-8, lines separated by `\n`, no enclosing array. Clients send `Content-Type: application/x-ndjson` and may send `Content-Encoding: gzip`. A request body, as sent, is at most 8 MiB; larger bodies get `413`. Clients should send at most 4 MiB uncompressed or 10,000 records per request, and flush at least every 10 s.
+One JSON object per line (NDJSON), UTF-8, lines separated by `\n`, no enclosing array. Clients send `Content-Type: application/x-ndjson` and may send `Content-Encoding: gzip`. A request body, as sent, is at most 8 MiB; larger bodies get `413`. Clients send one request per minute of log (each log type's lines for one UTC minute), once that minute is over. At these services' traffic that is far below 8 MiB; a client that resends a larger file (a whole archived day, say) splits it first.
 
 ### C4. How the gadget stores records
 
@@ -131,7 +132,7 @@ Clients send exactly these fields and no others. Optional fields are omitted whe
 | `source` | `live`, `legacy` or `test` | always | Running service, backfill, or connectivity check (C11) |
 | `vm` | string | always | FQDN of the VM that shipped the record |
 | `log_file` | string | always | Basename of the source file, or the backfill's `--name` |
-| `client_ip` | string | access, parsed | From `%a`: the real client after `mod_remoteip` |
+| `client_ip` | string | access, parsed | From `%a`: the real client after `mod_remoteip` (error records: below) |
 | `method` | string | access, parsed | Request method |
 | `path` | string | access, parsed | Request target as logged, query string included |
 | `protocol` | string | access, parsed | For example `HTTP/1.1` |
@@ -142,13 +143,16 @@ Clients send exactly these fields and no others. Optional fields are omitted whe
 | `user` | string | access, parsed, not `-` | Authenticated user (`%u`) |
 | `level` | string | error, parsed | Apache error level, for example `error` or `notice` |
 | `module` | string | error, parsed | Apache module, for example `core` |
+| `client_ip` | string | error, parsed, when Apache logged a client | From the error log's `%a`, port removed |
 | `parse_error` | string | parse failed | Short reason; parsed fields are then absent |
 
-Lines longer than 16 KiB are dropped by the client and counted locally, never truncated.
+There is no line length limit: Apache's own limits on the request line and on each header (8 KiB) bound a line, and VictoriaLogs takes lines of that size.
 
 ### C6. Parse failures
 
-A **live** line that fails to parse is still sent, with the always-present fields, `parse_error`, and `timestamp` set to when logship read it. A **legacy** line that fails to parse, or whose time cannot be read, is not sent; the backfill run counts it. A legacy line without a trustworthy time would otherwise land at "now".
+A **live** line that fails to parse is still sent, with the always-present fields, `parse_error`, and `timestamp` set to when logship read it.
+
+**Legacy** records (old log files from before logship) are not sent by service VMs. They are to be imported on the gadget itself, from log files the service owner hands over; that import is not implemented yet. When it is, its records use `source` `legacy`, follow this schema, and a legacy line that fails to parse, or whose time cannot be read, is skipped and counted rather than stored: without a trustworthy time it would land at "now".
 
 ### C7. Apache access log format
 
@@ -158,18 +162,18 @@ Access log lines are exactly Apache's combined format with `%a` as the client ad
 LogFormat "%a %l %u %t \"%r\" %>s %b \"%{Referer}i\" \"%{User-Agent}i\"" combined_remoteip
 ```
 
-The gadget parses access `message` values with GoAccess's `COMBINED` format, so changing this format is a contract change. The one permitted rewrite: backfill of legacy common-format lines appends `  "-" "-" ` to `message` so it parses as combined. Error log lines are Apache 2.4's default `ErrorLogFormat`; the gadget does not parse error `message` values. Containers run with `TZ=UTC`.
+The gadget parses access `message` values with GoAccess's `COMBINED` format, so changing this format is a contract change. The one permitted rewrite: the legacy import (C6) may append `  "-" "-" ` to common-format lines so they parse as combined. For error records, `message` is Apache's message text alone (`%M`, for example `AH00128: File does not exist: ...`); the time, level, module and client are the separate fields above. The gadget does not parse error `message` values. Containers run with `TZ=UTC`.
 
 ### C8. Responses and delivery
 
 | Response | Meaning | Client action |
 | --- | --- | --- |
 | `2xx` | Accepted | Done. VictoriaLogs skips individual invalid JSON lines and still answers `2xx`, so clients must only send valid JSON |
-| `401` | Bad credentials | Log an error, keep buffering, retry slowly |
-| `413` | Body too large | Split the batch |
-| `429`, `5xx`, timeout, connection error | Gadget unavailable | Retry with exponential backoff up to 5 min, buffering on disk |
+| `401` | Bad credentials | Log an error, keep the batch on disk, retry |
+| `413` | Body too large | Not expected for a minute of log (C3); log an error and retry, as below |
+| `429`, `5xx`, timeout, connection error | Gadget unavailable | Keep the batch on disk and retry every 30 s, oldest minute first, until accepted |
 
-Delivery is at-least-once: a retry can duplicate records, and v1 has no deduplication key. Arrival order is not guaranteed; records may arrive minutes or days late. Normally a live line is queryable on the gadget within 60 s of Apache writing it.
+Delivery is at-least-once: a retry can duplicate records, and v1 has no deduplication key. Arrival order is not guaranteed; records may arrive minutes or days late. Normally a live line is queryable on the gadget within 2 minutes of Apache writing it (the end of its minute, a few seconds' grace, then up to 30 s until the client's next attempt).
 
 ### C9. Accepted time window
 
@@ -190,7 +194,7 @@ Revoking access is removing the htpasswd entry and reloading the front door.
 
 ### C11. Connectivity check
 
-The client side runs `logship check`, which sends one record with `source` set to `test` and the current time, and expects `2xx`. The gadget side confirms with the LogsQL query `_time:15m service:<name> source:test`. The same check by hand, with the current time substituted:
+The client side runs `podman exec <service>-logship python3 /srv/logship.py check`, which sends one record with `source` set to `test` and the current time, and expects `2xx`. The gadget side confirms with the LogsQL query `_time:15m service:<name> source:test`. The same check by hand, with the current time substituted:
 
 ```
 curl -fsS -u "example:$(cat /service/shire/example/secrets/logship-ingest-password)" \
@@ -202,5 +206,7 @@ EOF
 
 ### C12. Changing the contract
 
-This is version v1. A change edits this section in both plans in the same change and bumps the version. Adding an optional field is v1.1; clients send it only once the gadget plan lists it. Removing or renaming a field, or changing a format, is v2 and needs a coordinated deploy.
+This is version v1.1. A change edits this section in both plans in the same change and bumps the version. Adding an optional field is a minor version; clients send it only once the gadget plan lists it. Removing or renaming a field, or changing a format the gadget parses, is v2 and needs a coordinated deploy.
+
+v1.1 (#79) follows the simpler logship (one request per minute file, no backfill from service VMs): C3 batches by minute instead of 10 s / 4 MiB flushes; error records may carry `client_ip` (C5); the 16 KiB line limit is gone (C5); legacy records come only from a future gadget-side import (C6); error `message` is `%M` alone (C7: the gadget never parsed it, so no coordinated deploy); retries are every 30 s with no `413` splitting, and the normal delay is 2 minutes (C8); the connectivity check command (C11).
 
