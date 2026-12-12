@@ -13,29 +13,24 @@ browser ──TLS──► VM's Apache ──► 127.0.0.1:8080 ──► saml �
                                                      └──► idp.u.washington.edu (browser redirects only)
 ```
 
-**All access control is here**, in `rules.conf`: who may reach which path,
-and, for Grafana, which organization. The NetIDs are written out on every
-rule that needs them, so the file alone says who can see what. Grafana keeps
-no lists; it only needs to be arranged so that a request tells the gate
-what it is for:
+**Who may reach which path is decided here**, in `rules.conf`. Each kind
+of request has its own rules, and each is either open to anyone
+(`bypass`) or needs a UW NetID login (`all`); a rule can also name the
+NetIDs it lets in. Something behind the gate may check a credential of
+its own as well:
 
-| What | How a request shows it | Who (`rules.conf`) |
-|---|---|---|
-| GoAccess reports | path `/reports/` | ncaplar ajc26 jkubica mmd11 mtauraso seanmcgu smcampos |
-| Grafana's Logs organization (raw web logs) | Grafana's organization 2 (`org=2`, below) | the same seven |
-| The Users (admin) dashboard | its paths, by its uid: `/d/gadget-users/...` and its definition in Grafana's two APIs | mtauraso ajc26 jkubica mjuric jrad |
-| The rest of Grafana | Grafana's paths, listed one by one | any UW NetID |
-| Log ingestion, the MCP servers, `/api/health` | their paths | no login (they have their own credentials, or need none) |
+| What | How a request shows it | Rule | Checked behind the gate |
+|---|---|---|---|
+| Log ingestion | path `/insert/`, `/select/` | `bypass` | the sender's password (router) |
+| The MCP servers | path `/mcp`, `/mcp-metrics` | `bypass` | the token (router) |
+| Grafana's health check | path `/api/health` | `bypass` | nothing |
+| GoAccess reports | path `/reports/` | `all` | the reports password (router) |
+| Grafana's Logs organization (raw web logs) | Grafana's organization 2 (`org=2`, below) | `all` | Grafana's `admin` login |
+| The Users (admin) dashboard | its paths, by its uid: `/d/gadget-users/...` and its definition in Grafana's two APIs | `all` | Grafana's `admin` login (Admin folder) |
+| The rest of Grafana | Grafana's paths, listed one by one | `all` | nothing: Grafana's anonymous Viewer |
 
-To change who may see something, edit `rules.conf` and run
+To change a rule, edit `rules.conf` and run
 `podman compose up -d --build saml`.
-
-What the gate can't hide: the numbers the Users (admin) dashboard draws come
-through Grafana's query API (`/api/ds/query`), whose request names the data
-in its body, not its path, so any NetID can ask for them; the same goes for
-the dashboard's definition in Grafana's dashboard list. The page itself is
-kept to its list. The raw web logs are different: they are only in the Logs
-organization, which Grafana keeps to the people the gate names (below).
 
 ## Grafana's organizations
 
@@ -47,23 +42,10 @@ tells them apart by what Grafana itself goes by: `orgId=N` or
 Grafana's newer API (`/apis/<group>/<version>/namespaces/org-N/...`). Grafana
 puts `orgId` in its URLs and the header on its own API calls, so a page
 opened at <https://gadget.astro.washington.edu/?orgId=2> stays in the Logs
-organization.
+organization. A rule with `org=N` matches only such a request.
 
-A rule with `org=N` matches only such a request, and **only those rules tell
-Grafana who the user is** (`X-Remote-User`). Everything else reaches Grafana
-without a user, as its anonymous Viewer of the main organization. On the
-other side, Grafana makes each user the gate names an Editor of the Logs
-organization, and of nothing else (`GF_USERS_AUTO_ASSIGN_ORG_ID` in
-`compose.yaml`). So:
-
-- someone not on the `org=2` rules' list gets 403 for any request for
-  organization 2, however it says so;
-- and the anonymous Viewer, which everything else is, can't enter the Logs
-  organization in Grafana at all.
-
-The Grafana `admin` account still logs in with its password through the
-gate (`/login`), as on any Grafana; the anonymous Viewer can't administer
-anything.
+The Grafana `admin` account logs in with its password through the gate
+(`/login`), as on any Grafana.
 
 ## Rules
 
@@ -88,6 +70,7 @@ allow <regex> [org=N] <netid> ...    only these NetIDs (they log in first)
   Grafana's paths are listed one by one; when a Grafana upgrade adds one,
   it gets 403 and the gate's log shows which path to add.
 - The SAML endpoints under `/saml/` are always open.
+- `bypass` can't be combined with NetIDs; `all` lets in any NetID.
 - A denied request gets 403. A request that needs a login and has none goes
   to UW's login page and comes back to the same URL. A logged-in NetID
   that isn't on a rule's list gets 403.
@@ -109,18 +92,9 @@ come first; a request that no rule's regex matches keeps the default
 
 ## What the upstream sees
 
-- `X-Remote-User: <netid>@washington.edu` (eduPersonPrincipalName) when
-  the rule that let the request through has `org=`. Otherwise there is no
-  such header: one sent by the client is always dropped.
-- The usual `X-Forwarded-For`, `X-Forwarded-Host`; `Host` is passed as it
-  came.
-
-The router passes the header on, and Grafana's
-[auth proxy](https://grafana.com/docs/grafana/latest/setup-grafana/configure-access/configure-authentication/auth-proxy/)
-trusts it (`GF_AUTH_PROXY_*` in `compose.yaml`). That is safe because
-nothing from outside reaches Grafana except through the gate, or through
-the router's port for this VM's tools (`127.0.0.1:8083`), which drops the
-header.
+The request as it came, with the usual `X-Forwarded-For` and
+`X-Forwarded-Host`; `Host` is passed as it came. The upstream isn't told
+who logged in: every decision about who may see a path is made here.
 
 ## Endpoints
 
@@ -145,7 +119,7 @@ From `compose.yaml` (environment of the `saml` service):
 | `SAML_RULES` | `/etc/gadget-saml/rules.conf` | The rules file, for the test to swap in its own |
 
 Secrets (SECRETS.md): `saml-sp.key` and `saml-sp.crt` in the secrets
-directory on shire, made once by `sudo tools/saml_sp_key.sh`. Without them
+directory on shire, made by `init.sh` if they are missing. Without them
 the gate makes a throwaway pair at start and says so in its log; `bypass`
 paths work, logins don't.
 
@@ -161,9 +135,10 @@ rebuild.
 Logins work only once UW's IdP knows this site (the "SP"). Steps for the
 maintainer, who has a NetID and is a contact for the host name:
 
-1. **Make the key**, if `podman logs gadget-monitor-saml` says it's using a
-   throwaway one: `sudo tools/saml_sp_key.sh`, then
-   `podman compose up -d --force-recreate saml`.
+1. **Deploy**: `sudo ./init.sh` makes the key (once; it never replaces
+   it), then `podman compose up -d --build`. `podman logs
+   gadget-monitor-saml` names the key (`SAML key: subject=CN=...`), not a
+   throwaway one.
 2. **Get the metadata**: it is public at
    <https://gadget.astro.washington.edu/saml/metadata>, so the registry can fetch it from there. That URL is also
    the entity ID.
@@ -176,8 +151,7 @@ maintainer, who has a NetID and is a contact for the host name:
    (`urn:oid:1.3.6.1.4.1.5923.1.1.1.6`). Check in the registry that it is
    released to this SP, and request it there if not. Nothing else is needed.
 5. **Try a login**: open <https://gadget.astro.washington.edu/>. You should
-   get UW's login page, then land on Grafana (as its anonymous Viewer; at
-   `/?orgId=2`, the Logs organization, as your NetID);
+   get UW's login page, then land on Grafana (as its anonymous Viewer);
    `podman logs gadget-monitor-saml` shows the `POST /saml/postResponse`
    with a 303.
 
@@ -187,22 +161,23 @@ so check the registry's own instructions as you go.
 
 ## Until UW knows the site
 
-With the gate in front, nobody can open Grafana or the reports until the
-registration above is done: UW's IdP refuses logins for a site it doesn't
-know. The `bypass` paths (log ingestion, the MCP servers, `/api/health`,
-`/saml/metadata`) work regardless, and on this VM router's
-`http://127.0.0.1:8083` has everything without a login. So register first,
-then deploy this; or deploy, register (the metadata URL works), and live
-with the site being closed in between.
+With the gate in front, nobody can open Grafana or the reports from
+outside until the registration above is done: UW's IdP refuses logins for
+a site it doesn't know. The `bypass` paths (log ingestion, the MCP
+servers, `/api/health`, `/saml/metadata`) work regardless, and on this VM
+the router's `http://127.0.0.1:8083` has everything without a login. So
+the first deploy and the registration go together: deploy (the metadata
+URL then works), register, try a login. To keep Grafana open while UW
+processes the registration, change its `all` rules to `bypass` for the
+time being.
 
 ## Testing
 
 `saml/test/run.sh` runs the whole thing on this VM without UW: it builds the
 image, starts a test IdP (SimpleSAMLphp, users `user1` and `user2`) and an
-empty Grafana with auth proxy on and a second organization, puts the gate between them on a scratch
-podman network with `test/rules.conf`, and logs in as a browser would
-(`test/flow.py`). It checks each kind of rule, the ways a request names organization 2
-(`org=2` rules), that only those pass the user on, that a spoofed
-`X-Remote-User` is dropped, Grafana Live's WebSocket, and logout. It uses
-ports 8091 and 8092 on 127.0.0.1 and removes everything at the end; the
-live stack isn't touched.
+empty Grafana, puts the gate between them on a scratch podman network with
+`test/rules.conf`, and logs in as a browser would (`test/flow.py`). It
+checks each kind of rule, the ways a request names organization 2 (`org=2`
+rules), Grafana Live's WebSocket, and logout. It uses ports 8091 and 8092
+on 127.0.0.1 and removes everything at the end; the live stack isn't
+touched.

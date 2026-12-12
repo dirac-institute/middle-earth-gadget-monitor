@@ -12,11 +12,9 @@ podman compose up -d --build
 
 The dashboards are at the VM's URL (the VM's reverse proxy terminates TLS and
 forwards to `127.0.0.1:8080`). Anyone with a UW NetID can view: the SAML
-gate (`saml/README.md`) logs people in and decides who may see what, by the
-rules and NetIDs in `saml/rules.conf`; Grafana shows everyone the same
-anonymous Viewer. The raw web logs, the traffic reports and the per-user
-dashboard are for the NetIDs listed there. Grafana also has one `admin`
-account, whose password is on shire (see `SECRETS.md`). The service VMs also send their
+gate (`saml/README.md`) logs people in and decides who may see what path,
+by the rules in `saml/rules.conf`. There is one Grafana `admin` account,
+whose password is on shire (see `SECRETS.md`). The service VMs also send their
 Apache logs here, for traffic reports and queries (see "Logs" below).
 
 ## Documents
@@ -137,9 +135,9 @@ show a percent.
 
 Two tools in `tools/` answer "does this panel show what I expect?" from the
 VM, without a browser. Both read the live Grafana on `127.0.0.1:8083` (router,
-without the SAML gate) as the anonymous viewer, which sees every dashboard (the SAML gate, not
-Grafana, keeps the Users (admin) dashboard to its list); `--admin` logs in as
-admin instead (the password is read from shire with `sudo -u astro-gadget`). Deploy the dashboard first: they
+without the SAML gate) as the anonymous viewer; add `--admin` for the Admin
+folder (the password is read from shire with `sudo -u astro-gadget`).
+Deploy the dashboard first: they
 show what Grafana is serving, not the JSON in your checkout.
 
 **Start with `tools/panel_data.py`.** It runs each panel's own queries
@@ -294,8 +292,8 @@ What counts as "logged in" and "active" is defined once, in
 
 The **Users** row on Hosts overview shows the daily and weekly counts. The
 **Users (admin)** dashboard has per-user usage over any time range, counting
-only active intervals. Only the NetIDs on its rules in `saml/rules.conf` may
-open it (the gate goes by its uid, `gadget-users`, in the path). The raw
+only active intervals. It lives in the **Admin** folder, which the Grafana
+entrypoint restricts to admins on every start. The raw
 per-user series are still queryable by anyone who can reach Grafana's query
 API; that was judged acceptable, but no per-user ranking is shown publicly.
 
@@ -565,7 +563,7 @@ record schema, responses.
   client's query string thrown away (C4). Bodies over 8 MiB get `413`, other
   methods `405`, and every other `/insert` or `/select` path `404`, so
   VictoriaLogs is never otherwise reachable from outside. `/reports/` serves
-  the GoAccess reports (the gate lets in the NetIDs its rule lists),
+  the GoAccess reports (with a password, after the gate's NetID login),
   `/mcp/<token>` the logs MCP server and `/mcp-metrics/<token>` the metrics
   one; everything else goes to Grafana, WebSockets included.
   `router/httpd.conf` is commented for readers who don't know Apache's
@@ -584,11 +582,8 @@ record schema, responses.
   anonymized. To rebuild one now:
   `podman exec gadget-monitor-goaccess rebuild <service>`.
 - **Grafana**: raw records carry client IPs, so the VictoriaLogs datasource
-  is in a second organization, **Logs** (number 2), which the anonymous
-  Viewer everyone else is can't enter. Open it at
-  `https://gadget.astro.washington.edu/?orgId=2`: the gate lets in the
-  NetIDs on its `org=2` rules, and only there tells Grafana who they are;
-  Grafana makes them Editors (for Explore) of Logs alone. The Grafana
+  is in a second organization, **Logs**, that anonymous viewers never reach.
+  Log in as admin and switch organization to use Explore on it. The Grafana
   entrypoint creates the organization and datasource on every start.
 - **mcp-logs** (`gadget-monitor-mcp-logs`) is VictoriaLogs' MCP server, for
   AI assistants: from anywhere through the router with a token (`MCP.md` says how
@@ -599,26 +594,26 @@ record schema, responses.
   `/mcp-metrics/<token>` with a token of its own and on `127.0.0.1:8082`
   (`MCP.md`, "The metrics server").
 
-**Who may send, read the reports, or use the MCP servers.** The reports and
-the Logs organization go by UW NetID: the rules in `saml/rules.conf`
-(`saml/README.md`). Sending and the MCP servers use three files in
+**Who may send, read the reports, or use the MCP servers.** Four files in
 `/service/shire/gadget-monitor/secrets/` (mode 600, owned by astro-gadget;
 SECRETS.md):
 - `logs-ingest.htpasswd`: one bcrypt entry per service. Services keep the
   plaintext password themselves; this VM keeps only the hash.
+- `logs-reports-password`: plaintext, for user `reports` on `/reports/`.
 - `logs-mcp-token`: plaintext, for the logs MCP server (`MCP.md`).
 - `metrics-mcp-token`: plaintext, for the metrics MCP server (`MCP.md`).
 
-The tokens are plaintext so anyone who can become the service account can
-read them and pass them on:
+The three people-facing ones are plaintext so anyone who can become the
+service account can read them and pass them on:
 
 ```bash
+sudo -u astro-gadget cat /service/shire/gadget-monitor/secrets/logs-reports-password  # user: reports
 sudo -u astro-gadget cat /service/shire/gadget-monitor/secrets/logs-mcp-token
 sudo -u astro-gadget cat /service/shire/gadget-monitor/secrets/metrics-mcp-token
 ```
 
-`init.sh` creates them if missing. The router reads all three at start and
-keeps them in memory, so a change needs
+`init.sh` creates them if missing. The router reads all four at start and
+keeps them in memory (the passwords hashed), so a change needs
 `podman restart gadget-monitor-router`. To register a service (C10):
 
 ```bash

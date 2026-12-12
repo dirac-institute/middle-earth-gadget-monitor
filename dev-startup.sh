@@ -30,8 +30,10 @@ if [ ! -s "$DEV/shire/secrets/grafana-admin-password" ]; then
     (umask 077; echo admin > "$DEV/shire/secrets/grafana-admin-password")
 fi
 [ -e "$DEV/shire/secrets/logs-ingest.htpasswd" ] || (umask 077; : > "$DEV/shire/secrets/logs-ingest.htpasswd")
-[ -s "$DEV/shire/secrets/logs-mcp-token" ] ||
-    (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$DEV/shire/secrets/logs-mcp-token")
+for f in logs-reports-password logs-mcp-token metrics-mcp-token; do
+    [ -s "$DEV/shire/secrets/$f" ] ||
+        (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$DEV/shire/secrets/$f")
+done
 [ -e "$DEV/ssh-key" ] || (umask 077; : > "$DEV/ssh-key")
 
 export SVC_USER="$SVC_USER"

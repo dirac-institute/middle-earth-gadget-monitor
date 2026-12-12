@@ -88,8 +88,8 @@ services:
       - "${GADGET_LOCAL_DIR}/goaccess/reports:/srv/reports:ro,z"
     ports:
       # 8080 (the gate's upstream) isn't published: the site goes through the
-      # gate. 8083 is the same routes for this VM only, without a login and
-      # as Grafana's anonymous viewer (tools/panel_data.py, screenshots).
+      # gate. 8083 is the same routes for this VM only, without the gate's
+      # login (tools/panel_data.py, screenshots).
       - "127.0.0.1:8083:8083"
     restart: unless-stopped
     labels:
@@ -171,26 +171,6 @@ services:
       GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
       GF_NEWS_NEWS_FEED_ENABLED: "false"
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/hosts-overview.json
-      # Grafana keeps no lists of who may see what: the SAML gate does
-      # (saml/rules.conf). Nearly every request reaches Grafana without a
-      # user, as the anonymous Viewer of the main organization above. Only
-      # requests for the Logs organization (org=2 rules) carry the user, as
-      # <netid>@washington.edu in X-Remote-User, and Grafana makes each such
-      # user, on their first visit, an Editor (Explore needs it) of the Logs
-      # organization and of nothing else (auto_assign_org_id; the entrypoint
-      # checks that the Logs organization is number 2). Nothing but the gate
-      # and the router's 8083, which drops the header, reaches Grafana from
-      # outside the containers.
-      GF_AUTH_PROXY_ENABLED: "true"
-      GF_AUTH_PROXY_HEADER_NAME: X-Remote-User
-      GF_AUTH_PROXY_HEADER_PROPERTY: username
-      GF_AUTH_PROXY_AUTO_SIGN_UP: "true"
-      GF_USERS_AUTO_ASSIGN_ORG: "true"
-      GF_USERS_AUTO_ASSIGN_ORG_ID: "2"
-      GF_USERS_AUTO_ASSIGN_ORG_ROLE: Editor
-      # Grafana's "Sign out" (shown in the Logs organization) also ends the
-      # SAML session.
-      GF_AUTH_SIGNOUT_REDIRECT_URL: "https://${SVC_FQDN}/saml/logout?ReturnTo=https://${SVC_FQDN}/"
     volumes:
       - "${GADGET_LOCAL_DIR}/grafana:/var/lib/grafana:z"
       - "${GADGET_SHIRE_DIR}/secrets:/run/secrets/grafana:ro"

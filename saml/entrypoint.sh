@@ -71,8 +71,7 @@ unset cert
 # request for Grafana organization N, i.e. with orgId=N or targetOrgId=N in
 # the query string (decoded, as Grafana decodes it), an X-Grafana-Org-Id: N
 # header, or a path in that organization's namespace in Grafana's newer API
-# (/apis/<group>/<version>/namespaces/org-N/...). Only those rules tell the
-# upstream who the user is (X-Remote-User).
+# (/apis/<group>/<version>/namespaces/org-N/...).
 awk -v suffix="$USER_SUFFIX" '
 function fail(msg) {
     printf "gadget: %s line %d: %s\n", FILENAME, FNR, msg > "/dev/stderr"
@@ -103,7 +102,6 @@ NF == 0 { next }
         if (NF < first) fail("allow needs bypass, all, or NetIDs after the regex")
         if (re == "^/") fail("allow ^/ lets everything through; list the paths (the root alone is ^/$)")
         if (NF == first && $first == "bypass") {
-            if (org != "") fail("org= needs a login: the upstream is told who the user is")
             body = "    MellonEnable info\n    Require all granted\n"
         } else if (NF == first && $first == "all") {
             body = "    MellonEnable auth\n    Require valid-user\n"
@@ -116,8 +114,6 @@ NF == 0 { next }
             }
             body = "    MellonEnable auth\n    Require user" users "\n"
         }
-        if (org != "")
-            body = body "    RequestHeader set X-Remote-User \"expr=%{REMOTE_USER}\"\n"
     } else {
         fail("unknown action " action " (allow or deny)")
     }

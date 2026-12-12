@@ -51,17 +51,17 @@ internals** shows an age under an hour.
 | `config/service_vms.toml` | Service VMs whose monitor the collector polls (see README.md, "Service VMs") |
 | `conda/` | Conda probe: `environment.yml`, `setup.sh` (builds a location, run by `init.sh`); the probe itself is `checks/conda.sh` |
 | `config/known_hosts` | Pinned SSH host keys for the targets |
-| `grafana/` | Grafana image: provisioned datasource and dashboards, entrypoint that syncs the admin password and makes the Logs organization, VictoriaLogs datasource plugin, dashboard generators (`gen_hosts_overview.py`, `gen_websites.py`, `gen_postgres.py`, `gen_jupyterhub.py`, `gen_service_vms.py`, `gen_collector_internals.py`, `gen_metrics_storage.py`, `gen_nfs_server.py`, `gen_users.py`, sharing `user_usage.py`) |
+| `grafana/` | Grafana image: provisioned datasource and dashboards, entrypoint that syncs the admin password, locks the Admin folder and sets up the Logs organization, VictoriaLogs datasource plugin, dashboard generators (`gen_hosts_overview.py`, `gen_websites.py`, `gen_postgres.py`, `gen_jupyterhub.py`, `gen_service_vms.py`, `gen_collector_internals.py`, `gen_metrics_storage.py`, `gen_nfs_server.py`, `gen_users.py`, sharing `user_usage.py`) |
 | `monitoring/` | Service VM monitor image and its compose settings (`monitoring/compose.yaml`, pulled into `compose.yaml` with `extends`): this VM's CPU, memory and disks on port 9110. The same folder goes into other service repos; see `monitoring/README.md` |
 | `disk_tracker/` | Disk tracker image: `tracker.py` (daily incremental scan into one SQLite database per target, metrics), `walker.py` (sent to the host: stats the directories it is sent, lists the changed ones and lstats the files of the others; Python 3.9, stdlib only), `query.py` (asks a database); `server/` (the walker server, run as root on shire itself, not part of this stack); config in `config/disk_tracker.toml`. See README.md, "Disk tracker" |
 | `router/` | Router image (httpd): `httpd.conf` routes Grafana, log ingestion and the reports; `entrypoint.sh` reads the log credentials off shire into its tmpfs |
 | `goaccess/` | GoAccess image: `reports.sh`, the per-service report loop and `rebuild` |
 | `LOGS.md`, `MCP.md`, `.mcp.json` | Querying the logs (and the contract with the service VMs); connecting AI assistants to the logs and metrics MCP servers; the two servers registered for Claude Code |
 | `tests/` | `contract_test.sh` and its fixture: the log pipeline against the contract |
-| `saml/` | SAML gate image: UW NetID login and per-path rules (`rules.conf`), in front of the router. All of who may see what, NetIDs included, is in `rules.conf`. See `saml/README.md` |
+| `saml/` | SAML gate image: UW NetID login and per-path rules (`rules.conf`), in front of the router. See `saml/README.md` |
 | `backup/` | Backup image: `backup-loop.sh` (scheduler), `backup-once.sh`, `restore.sh`, vmbackup/vmrestore binaries |
 | `dev-startup.sh` | Local development with Docker |
-| `tools/` | Checking dashboards from the VM: `panel_data.py` (what each panel would draw, as text), `screenshot.sh` (PNG of a panel or dashboard); `logs_ingest_user.sh` (log senders), `saml_sp_key.sh` (the SAML gate's key, once). Not deployed; see README.md, "Checking a dashboard", and `saml/README.md` |
+| `tools/` | Checking dashboards from the VM: `panel_data.py` (what each panel would draw, as text), `screenshot.sh` (PNG of a panel or dashboard); `logs_ingest_user.sh` (log senders). Not deployed; see README.md, "Checking a dashboard" |
 
 ## Containers
 
@@ -226,16 +226,16 @@ backfill` can send again (LOGS.md).
    (README.md, "Disk tracker") shows it. `query.py` is copied to
    `/service/shire/gadget-monitor/disk-tracker/` at startup, with the
    database beside it mode `664`.
-7. `podman logs gadget-monitor-saml` counts the rules, and
-   `podman logs gadget-monitor-grafana` has no WARNING. Opening the site
-   gets UW's login page, then Grafana as its anonymous Viewer;
-   `/?orgId=2` opens the Logs organization as your NetID if you are on its
-   rules in `saml/rules.conf`, and 403 if not. The same goes for
-   `/reports/` and the Users (admin) dashboard.
+7. `podman logs gadget-monitor-saml` counts the rules and names the
+   site's key (not a throwaway one). Opening the site gets UW's login
+   page, then Grafana as its anonymous Viewer (once the site is registered
+   with UW, `saml/README.md`). `podman logs gadget-monitor-grafana` says
+   `Admin folder restricted to admins (anonymous gets 403)`, and logged
+   out, the dashboard list shows only the gadget-monitor folder.
 8. Logs: `podman logs gadget-monitor-grafana` also says `Logs organization
    (id N) has the VictoriaLogs datasource`, and `podman logs
-   gadget-monitor-router` counts the senders and says `/mcp` and
-   `/mcp-metrics` are open (otherwise a WARNING names the secret it
+   gadget-monitor-router` counts the senders and says `/reports/`, `/mcp`
+   and `/mcp-metrics` are open (otherwise a WARNING names the secret it
    couldn't read). `https://<host>/mcp` and `https://<host>/mcp-metrics`
    answer 404 without their tokens; with them, the `initialize` call in
    `MCP.md` answers (`VictoriaLogs`, `VictoriaMetrics`). With a
@@ -290,10 +290,9 @@ others) mounted, and `Reached target remote-fs.target`, before
 | NFS queue wait high | **NFS queue wait by operation** shows which calls are waiting. High WRITE queue wait alone usually means a large write burst (the client is throttling itself); everything rising together points at the server or network. Check **Round-trip time** too. NFS graphs going blank while `nfs` stays OK means no calls finished on that filesystem: idle, or hung |
 | Gaps without failures | The collector itself was down: `podman ps`, `podman logs` |
 | **Last backup** growing (Gadget collector internals) | `podman logs gadget-monitor-backup`. `REFUSED` explains itself; otherwise check that shire is mounted and writable by astro-gadget |
+| Grafana log says the Admin folder could not be restricted | The per-user dashboard may be visible to anonymous viewers. Restart Grafana (`podman restart gadget-monitor-grafana`), or as admin open the Admin folder, Permissions, and remove the Viewer and Editor roles |
 | UW's login page says the site isn't known, or the gate's log shows a signature error | The site isn't registered with UW's IdP yet, or UW changed its certificate: `saml/README.md`, "Registering with UW". Meanwhile `http://127.0.0.1:8083` on this VM has everything without a login |
 | A Grafana page is broken or empty, often after a Grafana upgrade, and the gate's log shows 403 for a path | Every path is listed in `saml/rules.conf` and the rest is denied, so a path Grafana started using isn't on the list yet. Add it to a Grafana rule there and run `podman compose up -d --build saml` |
-| Someone gets 403 on the Logs organization, the reports or the Users (admin) dashboard | Their NetID isn't on that rule in `saml/rules.conf`; the gate's log shows the 403 and the user. Add it there and run `podman compose up -d --build saml` |
-| The Logs organization opens as the main one, or Grafana's log says `organization ID does not exist` | The Logs organization isn't number 2, which `GF_USERS_AUTO_ASSIGN_ORG_ID` in `compose.yaml` and the `org=2` rules assume; Grafana's log has a WARNING saying which number it is. Change both to that number |
 | A service's **Time since last log record** keeps climbing | The service stopped sending. On its VM, `podman logs` of its logship container: `401` means its password (`tools/logs_ingest_user.sh list` here, its secret file there); connection errors, this VM or its proxy. Here, `podman logs gadget-monitor-router` shows each POST and its status |
 | Records sent but not in VictoriaLogs | **Log rows ingested and dropped** says why: `too_old`/`too_new` timestamps outside the window, `invalid_request` a line that isn't JSON. `podman logs gadget-monitor-vl` names the offending line |
 | A GoAccess report is stale | `podman logs gadget-monitor-goaccess`. Late records only appear after the 03:30 rebuild; `podman exec gadget-monitor-goaccess rebuild <service>` rebuilds now |
