@@ -36,12 +36,11 @@ fi
 # Raw web server logs carry client IPs, and Grafana can't keep anonymous
 # viewers off one datasource within an organization, so the datasource lives
 # in a second organization that anonymous access (mapped to the main one)
-# never reaches. Who may enter it is the SAML gate's call (org=2 rules in
-# saml/rules.conf); Grafana puts every user the gate names there
-# (GF_USERS_AUTO_ASSIGN_ORG_ID in compose.yaml), so it must be number 2.
-# Provisioning can't create an organization, and Grafana won't start if a
-# provisioned datasource names one that doesn't exist, so both are made here
-# through the API, idempotently, on every start.
+# never reaches. The SAML gate keeps it to the NetIDs on its org=2 rules
+# (saml/rules.conf), so it must be number 2. Provisioning can't create an
+# organization, and Grafana won't start if a provisioned datasource names one
+# that doesn't exist, so both are made here through the API, idempotently,
+# on every start.
 LOGS_DS='{"name":"VictoriaLogs","uid":"victorialogs","type":"victoriametrics-logs-datasource",
  "access":"proxy","url":"http://victorialogs:9428","isDefault":true}'
 api() {   # api METHOD PATH [BODY]: prints the response; fails on HTTP errors
@@ -61,8 +60,8 @@ setup_logs_org() {
         echo "gadget: WARNING could not create the Logs organization" >&2
         return
     fi
-    if [ "$org" != "${GF_USERS_AUTO_ASSIGN_ORG_ID:-}" ]; then
-        echo "gadget: WARNING the Logs organization is number $org, but new users go to number ${GF_USERS_AUTO_ASSIGN_ORG_ID:-1} (compose.yaml) and the gate's org= rules (saml/rules.conf) must agree" >&2
+    if [ "$org" != 2 ]; then
+        echo "gadget: WARNING the Logs organization is number $org; the gate's org=2 rules (saml/rules.conf) must say org=$org" >&2
     fi
     # Answers 409 when admin is already a member; that's fine.
     api POST "/orgs/$org/users" "{\"loginOrEmail\":\"$GF_SECURITY_ADMIN_USER\",\"role\":\"Admin\"}" >/dev/null || true
@@ -73,18 +72,7 @@ setup_logs_org() {
     fi && echo "gadget: Logs organization (id $org) has the VictoriaLogs datasource" \
        || echo "gadget: WARNING could not set up the VictoriaLogs datasource in the Logs organization" >&2
 }
-if [ -n "${pw:-}" ] && [ ! -s "$DB" ]; then
-    # A new grafana.db. Grafana won't create its admin user while new users go
-    # to an organization that doesn't exist yet (GF_USERS_AUTO_ASSIGN_ORG_ID),
-    # so it runs once with them going to the main one, long enough to make
-    # the Logs organization, and is then stopped and started as usual.
-    echo "gadget: new database; starting Grafana once to make the Logs organization"
-    GF_USERS_AUTO_ASSIGN_ORG_ID=1 /run.sh "$@" > /dev/null 2>&1 &
-    first=$!
-    setup_logs_org
-    kill "$first"
-    wait "$first" || true
-elif [ -n "${pw:-}" ]; then
+if [ -n "${pw:-}" ]; then
     setup_logs_org &
 fi
 unset pw

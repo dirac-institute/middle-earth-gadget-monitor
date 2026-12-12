@@ -30,7 +30,7 @@ if [ ! -s "$DEV/shire/secrets/grafana-admin-password" ]; then
     (umask 077; echo admin > "$DEV/shire/secrets/grafana-admin-password")
 fi
 [ -e "$DEV/shire/secrets/logs-ingest.htpasswd" ] || (umask 077; : > "$DEV/shire/secrets/logs-ingest.htpasswd")
-for f in logs-reports-password logs-mcp-token metrics-mcp-token; do
+for f in logs-mcp-token metrics-mcp-token; do
     [ -s "$DEV/shire/secrets/$f" ] ||
         (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$DEV/shire/secrets/$f")
 done

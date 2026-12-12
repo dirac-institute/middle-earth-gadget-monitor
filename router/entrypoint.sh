@@ -2,7 +2,7 @@
 # Read the credentials off shire once, at start, into /dev/shm (memory).
 # /service/shire is hard-mounted and mod_authn_file reads its file on every
 # request, so serving them from shire would let a shire outage hang
-# ingestion and the reports. A credential change therefore takes effect when
+# ingestion and the MCP servers. A credential change therefore takes effect when
 # this container restarts. A secret that can't be read refuses everyone on
 # its paths.
 #
