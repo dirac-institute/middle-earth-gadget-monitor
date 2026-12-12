@@ -145,36 +145,37 @@ label):
 
 There is one token per server, shared by everyone who uses it. To change one
 (someone left, or it was pasted somewhere it shouldn't be), write a new one
-and restart the front door; for the metrics server, use `metrics-mcp-token`:
+and restart the router; for the metrics server, use `metrics-mcp-token`:
 
 ```bash
 sudo -u astro-gadget sh -c 'umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" \
     > /service/shire/gadget-monitor/secrets/logs-mcp-token'
-podman restart gadget-monitor-front
+podman restart gadget-monitor-router
 ```
 
-The front door reads the tokens once, at start. Everyone then needs the new
+The router reads the tokens once, at start. Everyone then needs the new
 URL or header. If a file is missing or isn't 32 to 128 hex digits, the
-front door logs a warning and that path (`/mcp` or `/mcp-metrics`) refuses
+router logs a warning and that path (`/mcp` or `/mcp-metrics`) refuses
 everyone.
 
 ## How it works
 
-`front` (`front/httpd.conf`) passes `/mcp/<token>`, or `/mcp` with the
+`router` (`router/httpd.conf`) passes `/mcp/<token>`, or `/mcp` with the
 right Bearer header, to the MCP server's `/mcp` endpoint (MCP's "streamable
 HTTP" transport) on the compose network, without the token; `/mcp-metrics`
 likewise goes to the metrics server. The MCP servers query VictoriaLogs and
 VictoriaMetrics on the compose network; neither database is reachable from
 outside. The tokens are plaintext on shire so that people who can become
-the service account can read them and hand them on; front keeps them only
-in memory (`/dev/shm`), as with the other secrets (SECRETS.md).
+the service account can read them and hand them on; the router keeps them
+only in memory (`/dev/shm`), as with the other secrets (SECRETS.md).
 
-front's request log goes to the systemd journal (LOGS.md), so it never
+The router's request log goes to the systemd journal (LOGS.md), so it never
 writes a token. For every path starting with `/mcp` (`/mcp-metrics`
 included) it logs the path with the token masked (`/mcp/<redacted>`,
 `/mcp-metrics/<redacted>`) and no query string; mod_proxy's error
 messages, which would name the path, are switched off there; and any such
-path that isn't an MCP route gets a 404 from front itself, never reaching
-Grafana (which logs the paths it doesn't find). So when a server is down,
-front's log shows the 500, 502 or 503 and, for a timeout, proxy_http's
+path that isn't an MCP route gets a 404 from the router itself, never
+reaching Grafana (which logs the paths it doesn't find). So when a server
+is down, the router's log shows the 500, 502 or 503 and, for a timeout,
+proxy_http's
 `AH01102` line, but not mod_proxy's usual explanation.

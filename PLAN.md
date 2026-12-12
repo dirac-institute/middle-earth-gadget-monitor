@@ -112,21 +112,22 @@ Where the build differs from the original plan:
   SSH (`conda/setup.sh`, its own Miniconda per location, conda-forge only).
   About 50 series.
 - **Added after the plan: web server logs** (#61). The service VMs send
-  their Apache logs over HTTPS to a front door (httpd) that now owns
-  `127.0.0.1:8080`, into VictoriaLogs; GoAccess builds a report per service,
+  their Apache logs over HTTPS to a front door (httpd; now the router,
+  behind the SAML gate below), into VictoriaLogs; GoAccess builds a report per service,
   Grafana has a Logs organization for raw records, and an MCP server lets
   agents query them. A second MCP server does the same for the metrics
   (#67). The contract with the service VMs is in `LOGS.md`.
   VictoriaLogs lives on `/local` (365 days, capped at 6 GiB) and is backed
   up to shire one day partition at a time (#66; "Backup" below). Its health
   is about 4 series per service plus 8.
-- **Added after the plan: a SAML gate** (#64), built but not yet in the
-  traffic path (front sends it only `/saml/`). `saml/` is Apache with mod_auth_mellon: UW NetID login, then
-  first-match allow/deny rules per path (`saml/rules.conf`), proxying to one
-  upstream (Grafana) with the user in `X-Remote-User`. Authorization lives
-  there rather than in Grafana because more than Grafana will be behind
-  the site (#63). It waits on registering the site with UW's IdP; see
-  `saml/README.md`.
+- **Added after the plan: a SAML gate** (#64), the way in: it owns
+  `127.0.0.1:8080` and passes the router what its rules allow. `saml/` is Apache
+  with mod_auth_mellon: UW NetID login, then first-match allow/deny rules
+  per path and Grafana organization (`saml/rules.conf`). Each kind of
+  request has its own rules, each either open (`bypass`: ingestion, the MCP
+  servers, health) or for any NetID (`all`: Grafana, the reports); what
+  sits behind keeps its own password or token. Logins work once the site is
+  registered with UW's IdP; see `saml/README.md`.
 - **Added after the plan: disk tracker** (#53). A container that,
   once a day, scans `/astro/store/shire` on shire over SSH and keeps a
   SQLite database of space by directory and owner (README.md, "Disk
@@ -403,6 +404,7 @@ A missing data point then always comes with a reason you can see.
   secrets/logs-reports-password        0600, plaintext, user "reports" on /reports/
   secrets/logs-mcp-token               0600, plaintext hex, the logs MCP server (MCP.md)
   secrets/metrics-mcp-token            0600, plaintext hex, the metrics MCP server (MCP.md)
+  secrets/saml-sp.key, saml-sp.crt     0600, the SAML gate's key pair (saml/README.md)
 ```
 
 ### Size budget (10 GB hard limit on shire)

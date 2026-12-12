@@ -1,7 +1,7 @@
 #!/bin/bash
 # End-to-end test of the SAML gate, without UW: builds saml/, then runs it on a
 # scratch podman network between a test IdP (SimpleSAMLphp, users user1 and
-# user2) and a scratch Grafana that trusts X-Remote-User (auth.proxy). flow.py
+# user2) and a scratch Grafana. flow.py
 # then logs in as a browser would and checks each rule in test/rules.conf.
 # Nothing here touches the live stack; ports 8091 (IdP) and 8092 (gate) on
 # 127.0.0.1 must be free. Everything is removed at the end.
@@ -35,13 +35,10 @@ podman run -d --name "$idp" --network "$net" -p 127.0.0.1:8091:8080 \
     -e SIMPLESAMLPHP_SP_SINGLE_LOGOUT_SERVICE=http://localhost.localdomain:8092/saml/logout \
     docker.io/kristophjunge/test-saml-idp:1.15 >/dev/null
 
-# The same Grafana as the live stack's, empty, with auth.proxy on, so the
-# user it reports is the one the gate passed on.
+# An empty Grafana, the same version as the live stack's, as the upstream.
+# Anonymous access is on, as on the live stack, so a request the gate lets
+# through gets Grafana's answer, not a login page.
 podman run -d --name "$up" --network "$net" \
-    -e GF_AUTH_PROXY_ENABLED=true \
-    -e GF_AUTH_PROXY_HEADER_NAME=X-Remote-User \
-    -e GF_AUTH_PROXY_HEADER_PROPERTY=username \
-    -e GF_AUTH_PROXY_AUTO_SIGN_UP=true \
     -e GF_AUTH_ANONYMOUS_ENABLED=true \
     -e GF_ANALYTICS_REPORTING_ENABLED=false \
     -e GF_ANALYTICS_CHECK_FOR_UPDATES=false \

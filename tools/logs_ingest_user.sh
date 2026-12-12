@@ -8,7 +8,7 @@
 # <service> is the service's name in config/service_vms.toml, which is also
 # the `service` field of every record it sends. The bcrypt entries live in
 # logs-ingest.htpasswd in the secrets directory on shire (mode 600, owned by
-# the service account); the front door copies that file at start, so this
+# the service account); the router copies that file at start, so this
 # restarts it (a second or two of 503s on Grafana). Hand the password to the
 # service's owner out of band: never in git, a PR or an issue.
 set -euo pipefail
@@ -18,7 +18,7 @@ REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=/dev/null
 source "$REPO_DIR/.env"
 FILE="$GADGET_SHIRE_DIR/secrets/logs-ingest.htpasswd"
-FRONT=gadget-monitor-front
+ROUTER=gadget-monitor-router
 
 usage() { sed -n '4,6s/^# *//p' "$0" >&2; exit 2; }
 as_svc() { timeout 60 sudo -u "$SVC_USER" "$@"; }
@@ -29,9 +29,9 @@ write_file() {
 }
 current() { as_svc cat "$FILE" 2>/dev/null || true; }
 restart_front() {
-    podman restart "$FRONT" >/dev/null
-    echo "restarted $FRONT; it now has:" >&2
-    podman logs --since 30s "$FRONT" 2>&1 | grep 'logs-ingest.htpasswd' | tail -1 >&2 || true
+    podman restart "$ROUTER" >/dev/null
+    echo "restarted $ROUTER; it now has:" >&2
+    podman logs --since 30s "$ROUTER" 2>&1 | grep 'logs-ingest.htpasswd' | tail -1 >&2 || true
 }
 
 [ $# -ge 1 ] || usage

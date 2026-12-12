@@ -8,11 +8,11 @@ into the containers that need them.
 |---|---|---|---|
 | SSH private key | `/service/shire/astro-gadget-ssh-key.key` | collector | infrastructure |
 | Grafana admin password | `/service/shire/gadget-monitor/secrets/grafana-admin-password` | grafana | `init.sh`, if missing |
-| Log senders (one bcrypt entry per service VM) | `/service/shire/gadget-monitor/secrets/logs-ingest.htpasswd` | front | `init.sh` (empty); `tools/logs_ingest_user.sh` |
-| Report password, user `reports` (plaintext) | `/service/shire/gadget-monitor/secrets/logs-reports-password` | front | `init.sh`, if missing |
-| Logs MCP token (plaintext hex) | `/service/shire/gadget-monitor/secrets/logs-mcp-token` | front | `init.sh`, if missing |
-| Metrics MCP token (plaintext hex) | `/service/shire/gadget-monitor/secrets/metrics-mcp-token` | front | `init.sh`, if missing |
-| SAML gate key and certificate | `/service/shire/gadget-monitor/secrets/saml-sp.{key,crt}` | saml | `tools/saml_sp_key.sh`, once |
+| Log senders (one bcrypt entry per service VM) | `/service/shire/gadget-monitor/secrets/logs-ingest.htpasswd` | router | `init.sh` (empty); `tools/logs_ingest_user.sh` |
+| Report password, user `reports` (plaintext) | `/service/shire/gadget-monitor/secrets/logs-reports-password` | router | `init.sh`, if missing |
+| Logs MCP token (plaintext hex) | `/service/shire/gadget-monitor/secrets/logs-mcp-token` | router | `init.sh`, if missing |
+| Metrics MCP token (plaintext hex) | `/service/shire/gadget-monitor/secrets/metrics-mcp-token` | router | `init.sh`, if missing |
+| SAML gate key and certificate | `/service/shire/gadget-monitor/secrets/saml-sp.{key,crt}` | saml | `init.sh`, if missing |
 | Disk walker key (hex) | `/service/shire/gadget-monitor/secrets/disk-walker-key` | disk-tracker; the walker server on shire (root, locally) | `init.sh`, if missing |
 
 ## Ownership and root_squash
@@ -57,7 +57,8 @@ that has a different password.
 To change it, write the new password to the file and run
 `podman compose restart grafana`.
 
-Anonymous visitors get read-only access (Viewer). The admin account is for
+Everyone who comes through the SAML gate is Grafana's anonymous Viewer
+(read-only). The admin account, logged in at `/login`, is for
 editing datasources, users and settings.
 
 ## The SAML gate's key
@@ -67,8 +68,8 @@ editing datasources, users and settings.
 encrypts the logins it sends back to the certificate. The certificate is
 self-signed, which is normal for SAML: it's trusted because it's in the
 metadata registered with UW, so **a new key means updating that
-registration**. `sudo tools/saml_sp_key.sh` makes the pair once and refuses
-to replace it.
+registration**. `init.sh` makes the pair if it is missing and never
+replaces it.
 
 The gate copies both into its own `/dev/shm` at start. Without them it runs
 with a throwaway pair and says so in its log: paths the rules leave open
@@ -94,11 +95,11 @@ There are two kinds (README.md, "Logs"):
   ```
 
   To change one, write a new value (`MCP.md` has a one-liner) and restart
-  front. The tokens must be hex (32 to 128 digits), because they are
+  the router. The tokens must be hex (32 to 128 digits), because they are
   written into httpd's configuration.
 
-The front door reads all four once, at start, into its tmpfs (memory): the
+The router reads all four once, at start, into its tmpfs (memory): the
 ingest file as is, the reports password as a bcrypt hash, the tokens into
 its config. So a shire hang can't stall ingestion or Grafana, and a change
-takes effect at `podman restart gadget-monitor-front` (the ingest tool does
+takes effect at `podman restart gadget-monitor-router` (the ingest tool does
 that). A secret it can't read refuses everyone on its paths.

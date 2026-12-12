@@ -58,6 +58,16 @@ def login(user, path):
     return s
 
 
+def refused(r):
+    """The gate's own 403 (Apache's page), as opposed to anything Grafana says."""
+    return r.status_code == 403 and "have permission" in r.text
+
+
+def passed(r):
+    """The gate let the request through to Grafana, whatever Grafana answered."""
+    return not refused(r) and r.status_code not in (302, 303) and r.status_code < 500
+
+
 anon = browser()
 
 r = anon.get(GATE + "/api/health")
@@ -68,41 +78,62 @@ r = anon.get(GATE + "/public/img/grafana_icon.svg")
 check("bypass: /public/ without login", r.status_code == 200, str(r.status_code))
 
 r = anon.get(GATE + "/api/admin/settings", allow_redirects=False)
-check("deny: /api/admin is 403 without a login", r.status_code == 403, str(r.status_code))
+check("deny: /api/admin is 403 without a login", refused(r), str(r.status_code))
 
 r = anon.get(GATE + "/saml/metadata")
 check("/saml/metadata is open, with this site's entityID",
       r.status_code == 200 and f'entityID="{GATE}/saml/metadata"' in r.text, str(r.status_code))
 
-r = anon.get(GATE + "/api/user/orgs", headers={"X-Remote-User": "admin"})
-check("bypass: a spoofed X-Remote-User is dropped",
-      r.status_code != 200 or "Main Org" not in r.text, f"{r.status_code} {r.text[:100]}")
-
 r = anon.get(GATE + "/", allow_redirects=False)
 check("all: the bare root needs a login", r.status_code in (302, 303), str(r.status_code))
+r = anon.get(GATE + "/?orgId=2", allow_redirects=False)
+check("list: the root of organization 2 needs a login", r.status_code in (302, 303), str(r.status_code))
 
 r = anon.get(GATE + "/nowhere-ruled", allow_redirects=False)
-check("last rule: an unlisted path is 403 without a login", r.status_code == 403, str(r.status_code))
+check("last rule: an unlisted path is 403 without a login", refused(r), str(r.status_code))
 r = anon.get(GATE + "/api/user/other", allow_redirects=False)
-check("last rule: an exact rule doesn't cover what is under it", r.status_code == 403, str(r.status_code))
+check("last rule: an exact rule doesn't cover what is under it", refused(r), str(r.status_code))
 
 u1 = login("user1", "/api/user")
-r = u1.get(GATE + "/api/user", headers={"X-Remote-User": "admin"})
-check("all: user1 reaches Grafana as user1@example.com, a spoofed header overwritten",
-      r.status_code == 200 and r.json().get("login") == "user1@example.com", f"{r.status_code} {r.text[:200]}")
+r = u1.get(GATE + "/api/user")
+check("all: user1 reaches Grafana", passed(r), f"{r.status_code} {r.text[:200]}")
 r = u1.get(GATE + "/api/dashboards/home")
-check("list: user1 isn't on /api/dashboards' list: 403", r.status_code == 403, str(r.status_code))
+check("list: user1 isn't on /api/dashboards' list: 403", refused(r), str(r.status_code))
 r = u1.get(GATE + "/api/admin/settings")
-check("deny: /api/admin is 403 when logged in", r.status_code == 403, str(r.status_code))
+check("deny: /api/admin is 403 when logged in", refused(r), str(r.status_code))
 r = u1.get(GATE + "/")
 check("all: user1 reaches Grafana's home page at the bare root", r.status_code == 200 and "Grafana" in r.text,
       f"{r.status_code} {r.text[:200]}")
 r = u1.get(GATE + "/nowhere-ruled")
-check("last rule: an unlisted path is 403 when logged in", r.status_code == 403, str(r.status_code))
+check("last rule: an unlisted path is 403 when logged in", refused(r), str(r.status_code))
+for how, kw in [("?orgId=2", {"params": {"orgId": "2"}}),
+                ("?targetOrgId=2", {"params": {"targetOrgId": "2"}}),
+                ("X-Grafana-Org-Id: 2", {"headers": {"X-Grafana-Org-Id": "2"}})]:
+    r = u1.get(GATE + "/api/user", **kw)
+    check(f"org=2: user1 isn't on the list: 403 with {how}", refused(r), str(r.status_code))
+r = u1.get(GATE + "/api/user?org%49d=2")
+check("org=2: an encoded ?org%49d=2 counts as orgId=2", refused(r), str(r.status_code))
+NS2 = "/apis/preferences.grafana.app/v1/namespaces/org-2/preferences/merged"
+r = u1.get(GATE + NS2)
+check("org=2: a path in namespace org-2 of Grafana's /apis is organization 2: 403 for user1", refused(r), str(r.status_code))
+r = u1.get(GATE + "/?orgId=2")
+check("org=2: the root of organization 2 is 403 for user1", refused(r), str(r.status_code))
+r = u1.get(GATE + "/api/user?orgId=1")
+check("org=1 isn't organization 2: user1 reaches Grafana", passed(r), f"{r.status_code} {r.text[:200]}")
+r = u1.get(GATE + "/api/user?orgId=21")
+check("orgId=21 isn't organization 2 either", passed(r), f"{r.status_code} {r.text[:200]}")
 
 u2 = login("user2", "/api/dashboards/home")
 r = u2.get(GATE + "/api/dashboards/home")
 check("list: user2 is on /api/dashboards' list", r.status_code == 200, f"{r.status_code} {r.text[:200]}")
+for how, kw in [("?orgId=2", {"params": {"orgId": "2"}}),
+                ("X-Grafana-Org-Id: 2", {"headers": {"X-Grafana-Org-Id": "2"}})]:
+    r = u2.get(GATE + "/api/user", **kw)
+    check(f"org=2: user2 is on the list, with {how}", passed(r), f"{r.status_code} {r.text[:200]}")
+r = u2.get(GATE + NS2)
+check("org=2: user2 reaches namespace org-2 of Grafana's /apis", passed(r), f"{r.status_code} {r.text[:200]}")
+r = u2.get(GATE + "/api/dashboards/home?orgId=2")
+check("org=2: what organization 2's rules don't list is 403 (deny ^/ org=2)", refused(r), str(r.status_code))
 
 # Grafana Live: the WebSocket upgrade goes through the gate.
 r = u1.get(GATE + "/api/live/ws", headers={

@@ -8,7 +8,7 @@
 #                     know it, so logins fail but bypass paths still work.
 #   sp-metadata.xml   what the IdP needs to know about this site, served at
 #                     /saml/metadata (README: "Registering with UW")
-#   rules.conf        the rules file turned into <LocationMatch> sections
+#   rules.conf        the rules file turned into <If>/<ElseIf> sections
 #
 # A rules file with a mistake stops the container, rather than run with
 # rules nobody wrote.
@@ -60,47 +60,65 @@ cat > "$DST/sp-metadata.xml" <<EOF
 EOF
 unset cert
 
-# Each rule becomes a <LocationMatch>, written last rule first: Apache lets a
-# later section override an earlier one, so the first rule that matches wins.
-# A NetID becomes the user attribute's value by adding USER_SUFFIX. The file
-# must end with "deny ^/" and has no "allow ^/": every path is listed, and
-# the denial of the rest is written where readers see it.
+# The rules become one chain of <If> ... <ElseIf> ... <Else> sections, in
+# the file's order, so the first rule that matches decides. /saml/ (mellon's
+# own endpoints) comes first, whatever the file says. A NetID becomes the
+# user attribute's value by adding USER_SUFFIX. The file must end with
+# "deny ^/" and has no "allow ^/": every path is listed, and the denial of
+# the rest is written where readers see it.
+#
+# org=N (saml/README.md, "Grafana's organizations"): the rule matches only a
+# request for Grafana organization N, i.e. with orgId=N or targetOrgId=N in
+# the query string (decoded, as Grafana decodes it), an X-Grafana-Org-Id: N
+# header, or a path in that organization's namespace in Grafana's newer API
+# (/apis/<group>/<version>/namespaces/org-N/...).
 awk -v suffix="$USER_SUFFIX" '
 function fail(msg) {
     printf "gadget: %s line %d: %s\n", FILENAME, FNR, msg > "/dev/stderr"
     bad = 1
     exit 1
 }
+BEGIN {
+    printf "<If \"%%{REQUEST_URI} =~ m#^/saml/#\">\n    MellonEnable info\n    Require all granted\n</If>\n"
+}
 { sub(/#.*/, "") }
 NF == 0 { next }
 {
-    action = $1; re = $2
+    action = $1; re = $2; org = ""; first = 3
     if (re == "") fail("no regex")
-    if (re ~ /["\\]$/ || index(re, "\"")) fail("a regex can'\''t contain \" or end in \\")
-    block = sprintf("# %s line %d\n<LocationMatch \"%s\">\n", FILENAME, FNR, re)
+    if (index(re, "\"") || re ~ /\\$/) fail("a regex can'\''t contain \" or # or end in \\")
+    if ($3 ~ /^org=/) {
+        org = substr($3, 5); first = 4
+        if (org !~ /^[0-9]+$/ || org + 0 < 2) fail("org= takes the number of an organization other than the main one (1)")
+    }
+    cond = "%{REQUEST_URI} =~ m#" re "#"
+    if (org != "")
+        cond = cond " && (unescape(%{QUERY_STRING}) =~ m#(^|&)(orgId|targetOrgId)=" org "(&|$)# || req('\''X-Grafana-Org-Id'\'') == '\''" org "'\'' || %{REQUEST_URI} =~ m#^/apis/[^/]+/[^/]+/namespaces/org-" org "/#)"
+    body = ""
     if (action == "deny") {
-        if (NF != 2) fail("deny takes only a regex")
-        block = block "    MellonEnable off\n    Require all denied\n"
+        if (NF != first - 1) fail("deny takes only a regex (and org=)")
+        body = "    MellonEnable off\n    Require all denied\n"
     } else if (action == "allow") {
-        if (NF < 3) fail("allow needs bypass, all, or NetIDs after the regex")
+        if (NF < first) fail("allow needs bypass, all, or NetIDs after the regex")
         if (re == "^/") fail("allow ^/ lets everything through; list the paths (the root alone is ^/$)")
-        if (NF == 3 && $3 == "bypass") {
-            block = block "    MellonEnable info\n    Require all granted\n"
-        } else if (NF == 3 && $3 == "all") {
-            block = block "    MellonEnable auth\n    Require valid-user\n"
+        if (NF == first && $first == "bypass") {
+            body = "    MellonEnable info\n    Require all granted\n"
+        } else if (NF == first && $first == "all") {
+            body = "    MellonEnable auth\n    Require valid-user\n"
         } else {
             users = ""
-            for (i = 3; i <= NF; i++) {
+            for (i = first; i <= NF; i++) {
                 if ($i !~ /^[a-z0-9][a-z0-9._-]*$/ || $i == "all" || $i == "bypass")
                     fail("not a NetID: " $i)
                 users = users " " $i suffix
             }
-            block = block "    MellonEnable auth\n    Require user" users "\n"
+            body = "    MellonEnable auth\n    Require user" users "\n"
         }
     } else {
         fail("unknown action " action " (allow or deny)")
     }
-    blocks[++n] = block "</LocationMatch>\n"
+    printf "# %s line %d\n<ElseIf \"%s\">\n%s</ElseIf>\n", FILENAME, FNR, cond, body
+    n++
     last = action " " re " " NF
 }
 END {
@@ -109,9 +127,8 @@ END {
         printf "gadget: %s: the last rule must be \"deny ^/\", so a path no rule lists is refused\n", FILENAME > "/dev/stderr"
         exit 1
     }
-    for (i = n; i >= 1; i--) printf "%s", blocks[i]
 }' "$RULES" > "$DST/rules.conf.tmp"
 mv -f "$DST/rules.conf.tmp" "$DST/rules.conf"
-echo "gadget: $(grep -c '^<LocationMatch' "$DST/rules.conf") rule(s) from $RULES; upstream $UPSTREAM; site $BASE_URL"
+echo "gadget: $(grep -c '^<ElseIf' "$DST/rules.conf") rule(s) from $RULES; upstream $UPSTREAM; site $BASE_URL"
 
 exec "$@"

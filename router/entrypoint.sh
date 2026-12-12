@@ -10,12 +10,12 @@
 #                           (tools/logs_ingest_user.sh manages it)
 #   logs-reports-password   plaintext; hashed here for the user "reports"
 #   logs-mcp-token          plaintext hex; written into httpd's config as
-#                           MCP_TOKEN (front/httpd.conf)
+#                           MCP_TOKEN (router/httpd.conf)
 #   metrics-mcp-token       the same, as METRICS_MCP_TOKEN
 set -eu
 
-SRC=/run/secrets/front
-DST=/dev/shm/front
+SRC=/run/secrets/router
+DST=/dev/shm/router
 umask 077
 mkdir -p "$DST"
 

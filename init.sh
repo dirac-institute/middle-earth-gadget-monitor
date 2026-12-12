@@ -186,7 +186,7 @@ fi
 # The people-facing log credentials are plaintext, so whoever can become the
 # service account can read them and pass them on (SECRETS.md): the password
 # of the web reports, and the tokens of the logs and metrics MCP servers (hex,
-# as front/entrypoint.sh requires). Also the disk tracker's key for its walker
+# as router/entrypoint.sh requires). Also the disk tracker's key for its walker
 # server on shire (README.md, "Walker server"), hex too.
 for f in logs-reports-password logs-mcp-token metrics-mcp-token disk-walker-key; do
     if as_svc 60 test -s "$SHIRE_DIR/secrets/$f"; then
@@ -198,6 +198,24 @@ for f in logs-reports-password logs-mcp-token metrics-mcp-token disk-walker-key;
         echo "         sudo -u $SVC_USER cat $SHIRE_DIR/secrets/$f"
     fi
 done
+
+# The SAML gate's key and certificate (saml/README.md), made here so the gate
+# serves its real metadata from the first deploy, ready to register with UW.
+# Self-signed is what SAML expects: the certificate is trusted because UW's
+# SP Registry holds it, not because of who signed it. Ten years, so it
+# doesn't expire under a working registration. An existing pair is never
+# replaced: a new key means updating the registration too.
+if as_svc 60 test -s "$SHIRE_DIR/secrets/saml-sp.key" && as_svc 60 test -s "$SHIRE_DIR/secrets/saml-sp.crt"; then
+    echo "  ok   saml-sp.key and saml-sp.crt present"
+else
+    # -nodes: the key isn't encrypted (the gate reads it at start).
+    # shellcheck disable=SC2016  # expanded by the inner sh
+    as_svc 60 sh -c 'umask 077; cd "$1" &&
+        openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj "/CN=$2" \
+            -keyout saml-sp.key.tmp -out saml-sp.crt.tmp 2>/dev/null &&
+        mv saml-sp.key.tmp saml-sp.key && mv saml-sp.crt.tmp saml-sp.crt' _ "$SHIRE_DIR/secrets" "$(hostname -f 2>/dev/null || hostname)"
+    echo "  added saml-sp.key and saml-sp.crt (the SAML gate's; register them with UW, saml/README.md)"
+fi
 
 if as_svc 60 test -r "$SSH_KEY"; then
     echo "  ok   SSH key $SSH_KEY readable by $SVC_USER"

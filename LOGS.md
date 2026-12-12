@@ -90,7 +90,7 @@ these, so check the service repo for the current values):
 | VictoriaLogs | `/local/gadget-monitor/vl` | Every record: the raw line (`_msg`) and its parsed fields, client IPs included | 365 days, or 6 GiB, whichever comes first (oldest days dropped) |
 | Its backup | `/service/shire/gadget-monitor/backup/vl/YYYYMMDD` | The same, one directory per day, copied hourly by the backup container | Follows VictoriaLogs: a day is removed once VictoriaLogs has dropped it (past 365 days, or at the 6 GiB cap) |
 | GoAccess state and reports | `/local/gadget-monitor/goaccess/{state,reports}` | Aggregates per service (counts by path, status, day, browser...), IPs anonymized to /24. No raw lines | Rebuilt from VictoriaLogs every night, so it covers what VictoriaLogs holds; a few MB per service |
-| front's request log | the systemd journal (podman's `journald` log driver), `podman logs gadget-monitor-front` | One line per request to this VM: ingest POSTs (service name, status, size), report and Grafana requests (MCP paths with the token masked, MCP.md). Not the log records themselves | journald's own limits, shared with the rest of the system |
+| The router's request log | the systemd journal (podman's `journald` log driver), `podman logs gadget-monitor-router` | One line per request to this VM: ingest POSTs (service name, status, size), report and Grafana requests (MCP paths with the token masked, MCP.md). Not the log records themselves | journald's own limits, shared with the rest of the system |
 | The VM's reverse proxy (not in this repo) | `/var/log/httpd/access_log*`, root only | One line per request through `https://gadget.astro.washington.edu/`, real client IPs. Not the records in the bodies | logrotate: weekly, 4 weeks kept (about 30-60 MB a week now) |
 
 Nothing else keeps them: Grafana and the MCP server query VictoriaLogs and
@@ -104,7 +104,7 @@ This section is word-for-word identical in the service VM plan and the gadget VM
 
 ### C1. Endpoint
 
-Clients send `POST https://gadget.astro.washington.edu/insert/jsonline`. The gadget VM's reverse proxy terminates TLS and forwards to the gadget's front door on `127.0.0.1:8080`. Only `POST` is accepted on this path. Clients send no query string; the front door discards any it receives.
+Clients send `POST https://gadget.astro.washington.edu/insert/jsonline`. The gadget VM's reverse proxy terminates TLS and forwards to `127.0.0.1:8080`, where the SAML gate passes this path, without a login, to the gadget's router. Only `POST` is accepted on this path. Clients send no query string; the router discards any it receives.
 
 ### C2. Authentication
 
@@ -180,13 +180,13 @@ The gadget keeps records whose `timestamp` lies between now minus the retention 
 | Step | Who | Action |
 | --- | --- | --- |
 | 1 | Service owner | Picks `service` (its `service_vms.toml` name) and asks the gadget admin for ingest credentials |
-| 2 | Gadget admin | Generates a password and adds a bcrypt entry for user `service` to the gadget's ingest htpasswd file on shire, then reloads the front door |
+| 2 | Gadget admin | Generates a password and adds a bcrypt entry for user `service` to the gadget's ingest htpasswd file on shire, then reloads the router |
 | 3 | Gadget admin | Passes the password to the owner out of band: never in git, a PR or an issue |
 | 4 | Service owner | Writes it to `/service/shire/<service>/secrets/logship-ingest-password`, mode `0600`, owned by the service account |
 | 5 | Service owner | Deploys logship and runs the connectivity check (C11) |
 | 6 | Gadget admin | Confirms the test record arrived. Nothing else is configured: reports and queries pick up new `service` values automatically |
 
-Revoking access is removing the htpasswd entry and reloading the front door.
+Revoking access is removing the htpasswd entry and reloading the router.
 
 ### C11. Connectivity check
 
