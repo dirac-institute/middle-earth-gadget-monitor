@@ -475,7 +475,7 @@ corrupted and the hourly mirror copies the damage.
 result:
 1. Skip a day partition whose `parts.json` files (the list of its parts)
    match the fingerprint in its `BACKUP_COMPLETE` on shire. Today's changes
-   every hour; an older day changes after a backfill or a merge.
+   every hour; an older day changes after late records or a merge.
 2. For each other day: `/internal/partition/snapshot/create` (an instant,
    hard-linked snapshot, which also flushes records still in memory), remove
    `BACKUP_COMPLETE`, `rsync --delete` the snapshot to `backup/vl/YYYYMMDD`,

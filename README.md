@@ -537,7 +537,7 @@ about 24 million samples (roughly 35 MB) a year per VM.
 The service VMs send their Apache access and error logs here. Each VM runs a
 `logship` container (from
 [middle-earth-service-example](https://github.com/dirac-institute/middle-earth-service-example))
-that parses the lines and posts them as JSON records; this VM stores them for
+that posts Apache's lines as JSON records, one request per minute of log; this VM stores them for
 365 days and serves them three ways. The two sides meet only at the
 **interface contract** at the end of `LOGS.md` (C1-C12): endpoint, auth,
 record schema, responses.
@@ -567,11 +567,11 @@ record schema, responses.
   first at the cap). Records timestamped more than 365 days back or 2 days
   ahead are dropped and counted (C9). The backup container copies each day
   to shire every hour that day changed (DEPLOY.md, "Backups"); the service
-  VMs also keep 30 days of raw logs to replay from.
+  VMs also keep 30 days of raw logs that can be sent again.
 - **goaccess** (`goaccess/reports.sh`) keeps one GoAccess report per
   service. Every 10 minutes it adds the records since its last run, up to 2
-  minutes ago; at 03:30 Pacific it rebuilds every report from all of
-  retention, which is when late records (a backfill, a delayed delivery)
+  minutes ago (a live line normally arrives within that, C8); at 03:30 Pacific it rebuilds every report from all of
+  retention, which is when late records (a delayed delivery, a resend)
   show up. Test records and unparsed lines are left out, and client IPs are
   anonymized. To rebuild one now:
   `podman exec gadget-monitor-goaccess rebuild <service>`.
@@ -618,7 +618,7 @@ sudo tools/logs_ingest_user.sh remove <service>  # revokes it
 `<service>` is its `name` in `config/service_vms.toml`. Hand the password
 over out of band (never in git, a PR or an issue); the owner puts it in
 `/service/shire/<service>/secrets/logship-ingest-password` and runs
-`logship check`. Confirm the test record with `_time:15m service:<service>
+`podman exec <service>-logship python3 /srv/logship.py check`. Confirm the test record with `_time:15m service:<service>
 source:test` (`LOGS.md`). Nothing else needs configuring: the reports,
 Grafana and the freshness panels pick up a new service by themselves.
 

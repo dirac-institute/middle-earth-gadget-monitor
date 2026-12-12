@@ -130,7 +130,7 @@ The backup container runs `backup-once.sh` every hour at minute 7:
 5. Once a day the same thing goes to `backup/daily/`, which gives one day of
    rollback if the live database is damaged.
 6. The web logs: each VictoriaLogs day partition that changed since its last
-   copy (today's, or an older one after a backfill) is snapshotted and
+   copy (today's, or an older one after late records) is snapshotted and
    `rsync`ed to `backup/vl/YYYYMMDD/`, with its own `BACKUP_COMPLETE`. Days
    VictoriaLogs has dropped (retention or its size cap) are removed from
    shire. This runs even if the metrics backup failed, and is refused if the
@@ -193,8 +193,9 @@ podman start gadget-monitor-vl
 ```
 
 Logs that arrived after the last hourly copy are lost from VictoriaLogs; the
-service VMs still have their last 30 days of raw files, which `logship
-backfill` can send again (LOGS.md).
+service VMs still have their last 30 days of raw files, which their owners
+can send again (logship's README in middle-earth-service-example, "When
+something is wrong").
 
 ## Verifying a deployment
 

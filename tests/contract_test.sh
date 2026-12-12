@@ -2,7 +2,7 @@
 # ok and fail always succeed, so "test && ok || fail" is if-then-else here.
 # shellcheck disable=SC2015
 #
-# Test the gadget side of the log pipeline against interface contract v1
+# Test the gadget side of the log pipeline against interface contract v1.1
 # (README.md, "Logs"): post tests/contract-v1.ndjson and edge cases through
 # the front door, then look at what VictoriaLogs stored.
 #
@@ -51,7 +51,6 @@ now=$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)
 yesterday=$(date -u -d "@$(( $(date +%s) - 86400 ))" +%Y-%m-%dT%H:%M:%SZ)
 clf() { date -u -d "$1" '+%d/%b/%Y:%H:%M:%S +0000'; }
 sed -e "s/@NOW@/$now/g" -e "s|@NOW_CLF@|$(clf "${now%.*}Z")|g" \
-    -e "s/@NOW_ERR@/$(date -u -d "${now%.*}Z" '+%a %b %d %H:%M:%S.000000 %Y')/g" \
     -e "s/@YESTERDAY@/$yesterday/g" -e "s|@YESTERDAY_CLF@|$(clf "$yesterday")|g" \
     "$HERE/contract-v1.ndjson" > "$TMP/fixture.ndjson"
 head -1 "$TMP/fixture.ndjson" > "$TMP/c11.ndjson"
@@ -100,6 +99,8 @@ echo "$rec" | grep -q '"_msg":"192.0.2.1 - - \[' && ok "_msg is the message" || 
 echo "$rec" | grep -q '"timestamp"\|"message"' && fail "timestamp/message kept as fields: $rec" || ok "timestamp and message not duplicated as fields"
 n=$(q "_time:[$yesterday, $yesterday] service:example source:legacy" | grep -c .)
 [ "$n" -ge 1 ] && ok "legacy record from yesterday stored" || fail "legacy record from yesterday missing"
+rec=$(q "$range service:example logtype:error")
+echo "$rec" | grep -q '"client_ip":"198.51.100.8"' && ok "error record keeps client_ip (v1.1)" || fail "error client_ip: $rec"
 n=$(q "_time:[$gz_ts, $gz_ts] service:example" | grep -c .)
 [ "$n" = 1 ] && ok "gzip record stored" || fail "gzip record: $n stored"
 after=$(dropped)
