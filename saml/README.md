@@ -13,24 +13,29 @@ browser ──TLS──► VM's Apache ──► 127.0.0.1:8080 ──► saml �
                                                      └──► idp.u.washington.edu (browser redirects only)
 ```
 
-**Who may reach which path is decided here**, in `rules.conf`. Each kind
-of request has its own rules, and each is either open to anyone
-(`bypass`) or needs a UW NetID login (`all`); a rule can also name the
-NetIDs it lets in. Something behind the gate may check a credential of
-its own as well:
+**All access control for people is here**, in `rules.conf`: who may reach
+which path and, for Grafana, which organization. The NetIDs are written out
+on every rule that needs them, so the file alone says who can see what.
+Grafana keeps no lists; it only needs to be arranged so that a request
+tells the gate what it is for:
 
-| What | How a request shows it | Rule | Checked behind the gate |
-|---|---|---|---|
-| Log ingestion | path `/insert/`, `/select/` | `bypass` | the sender's password (router) |
-| The MCP servers | path `/mcp`, `/mcp-metrics` | `bypass` | the token (router) |
-| Grafana's health check | path `/api/health` | `bypass` | nothing |
-| GoAccess reports | path `/reports/` | `all` | the reports password (router) |
-| Grafana's Logs organization (raw web logs) | Grafana's organization 2 (`org=2`, below) | `all` | Grafana's `admin` login |
-| The Users (admin) dashboard | its paths, by its uid: `/d/gadget-users/...` and its definition in Grafana's two APIs | `all` | Grafana's `admin` login (Admin folder) |
-| The rest of Grafana | Grafana's paths, listed one by one | `all` | nothing: Grafana's anonymous Viewer |
+| What | How a request shows it | Who (`rules.conf`) |
+|---|---|---|
+| GoAccess reports | path `/reports/` | ncaplar ajc26 jkubica mmd11 mtauraso seanmcgu smcampos |
+| Grafana's Logs organization (raw web logs) | Grafana's organization 2 (`org=2`, below) | the same seven |
+| The Users (admin) dashboard | its paths, by its uid: `/d/gadget-users/...` and its definition in Grafana's two APIs | mtauraso ajc26 jkubica mjuric jrad |
+| The rest of Grafana | Grafana's paths, listed one by one | any UW NetID (`all`) |
+| Log ingestion, the MCP servers, `/api/health` | their paths | no login (`bypass`): the router checks the senders' passwords and the MCP tokens |
 
-To change a rule, edit `rules.conf` and run
+To change who may see something, edit `rules.conf` and run
 `podman compose up -d --build saml`.
+
+What the gate can't hide: the numbers the Users (admin) dashboard draws come
+through Grafana's query API (`/api/ds/query`), whose request names the data
+in its body, not its path, so any NetID can ask for them; the same goes for
+the dashboard's definition in Grafana's dashboard list. The page itself is
+kept to its list. The raw web logs are different: they are only in the Logs
+organization (below).
 
 ## Grafana's organizations
 
@@ -44,8 +49,13 @@ puts `orgId` in its URLs and the header on its own API calls, so a page
 opened at <https://gadget.astro.washington.edu/?orgId=2> stays in the Logs
 organization. A rule with `org=N` matches only such a request.
 
-The Grafana `admin` account logs in with its password through the gate
-(`/login`), as on any Grafana.
+Everyone reaches Grafana as its anonymous Viewer of the main organization,
+which can't enter the Logs organization. Inside Grafana, only the `admin`
+account can (it logs in with its password through the gate, at `/login`):
+the Logs organization has no dashboards yet, only the datasource for
+Explore. Giving the listed NetIDs a way in of their own (Grafana's auth
+proxy, which would need the gate to name the user) is left until it has
+dashboards for them.
 
 ## Rules
 

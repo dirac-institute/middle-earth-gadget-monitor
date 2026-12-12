@@ -17,7 +17,6 @@ USER grafana
 
 COPY provisioning/ /etc/grafana/provisioning/
 COPY dashboards/       /etc/grafana/dashboards/
-COPY dashboards-admin/ /etc/grafana/dashboards-admin/
 COPY entrypoint.sh /usr/local/bin/gadget-grafana-entrypoint.sh
 
 ENTRYPOINT ["/usr/local/bin/gadget-grafana-entrypoint.sh"]

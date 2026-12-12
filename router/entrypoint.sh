@@ -2,13 +2,12 @@
 # Read the credentials off shire once, at start, into /dev/shm (memory).
 # /service/shire is hard-mounted and mod_authn_file reads its file on every
 # request, so serving them from shire would let a shire outage hang
-# ingestion and the reports. A credential change therefore takes effect when
+# ingestion and the MCP servers. A credential change therefore takes effect when
 # this container restarts. A secret that can't be read refuses everyone on
 # its paths.
 #
 #   logs-ingest.htpasswd    bcrypt, one user per service VM; used as is
 #                           (tools/logs_ingest_user.sh manages it)
-#   logs-reports-password   plaintext; hashed here for the user "reports"
 #   logs-mcp-token          plaintext hex; written into httpd's config as
 #                           MCP_TOKEN (router/httpd.conf)
 #   metrics-mcp-token       the same, as METRICS_MCP_TOKEN
@@ -34,14 +33,6 @@ else
     echo "gadget: WARNING $SRC/logs-ingest.htpasswd unreadable; no service can send logs" >&2
 fi
 mv -f "$DST/logs-ingest.htpasswd.tmp" "$DST/logs-ingest.htpasswd"
-
-# htpasswd reads the password from stdin (-i), so it never shows in ps.
-: > "$DST/logs-reports.htpasswd"
-if pw=$(read_secret logs-reports-password) && [ -n "$pw" ]; then
-    printf '%s' "$pw" | htpasswd -niB reports > "$DST/logs-reports.htpasswd"
-    echo "gadget: /reports/ open to user reports"
-fi
-unset pw
 
 # define_token SECRET NAME PATH: add `Define NAME <token>` to httpd's config.
 # The token goes into the config verbatim, so only hex is accepted. Without a

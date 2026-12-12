@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Generates grafana/dashboards-admin/users.json (the source of truth for it).
+"""Generates grafana/dashboards/users.json (the source of truth for it).
 
-    python3 grafana/gen_users.py > grafana/dashboards-admin/users.json
+    python3 grafana/gen_users.py > grafana/dashboards/users.json
 
-Per-user usage. It is provisioned into the "Admin" folder, which the Grafana
-entrypoint restricts to admins, so anonymous viewers never see it. The
+Per-user usage. Only the NetIDs on its rules in saml/rules.conf may open it
+(its uid, gadget-users, is in the paths there). The
 definitions of active and the tallies live in user_usage.py.
 """
 import json, sys

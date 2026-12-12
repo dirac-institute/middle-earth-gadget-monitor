@@ -48,8 +48,10 @@ published to the host), in the style CLAUDE.md uses for VictoriaMetrics:
 podman exec gadget-monitor-collector python3 -c "import sys,urllib.request,urllib.parse; print(urllib.request.urlopen('http://victorialogs:9428/select/logsql/query?query='+urllib.parse.quote(sys.argv[1])).read().decode())" '_time:7d | uniq by (service)'
 ```
 
-The answer is one JSON object per line. **In Grafana**, log in as admin,
-switch to the **Logs** organization (top left) and use Explore with the
+The answer is one JSON object per line. **In Grafana**, log in as admin
+(your NetID must be on the Logs organization's rules in
+`saml/rules.conf`), switch to the **Logs** organization (top left) and use
+Explore with the
 VictoriaLogs datasource. Anonymous viewers never see it.
 
 Examples, checked against VictoriaLogs v1.54.0. Replace `<s>` with a service

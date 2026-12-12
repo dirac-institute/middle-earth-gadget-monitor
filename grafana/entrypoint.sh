@@ -32,35 +32,15 @@ if ! cmp -s "$plugin_src/plugin.json" "$plugin_dst/plugin.json"; then
     cp -r "$plugin_src" "$plugin_dst" && echo "gadget: installed $plugin_dst"
 fi
 
-# Make the provisioned "Admin" folder (per-user usage) admin-only. File
-# provisioning can't set folder permissions, so once Grafana answers, remove
-# every role's grant on it (org admins always keep access), then confirm an
-# anonymous request is refused. The permissions persist in grafana.db; this
-# re-applies them on every start in case someone edited them in the UI.
-lock_admin_folder() {
-    local api=http://127.0.0.1:${GF_SERVER_HTTP_PORT:-3000}/api code
-    for _ in $(seq 60); do
-        sleep 5
-        curl -sf -o /dev/null -K - -X POST -H 'Content-Type: application/json' \
-            -d '{"items":[]}' "$api/folders/gadget-admin/permissions" \
-            <<<"user = \"$GF_SECURITY_ADMIN_USER:$pw\"" || continue
-        code=$(curl -s -o /dev/null -w '%{http_code}' "$api/dashboards/uid/gadget-users")
-        if [ "$code" = 200 ]; then
-            echo "gadget: WARNING Admin folder is still visible anonymously" >&2
-        else
-            echo "gadget: Admin folder restricted to admins (anonymous gets $code)"
-        fi
-        return
-    done
-    echo "gadget: WARNING could not restrict the Admin folder; per-user dashboard may be public" >&2
-}
 # The Logs organization and its VictoriaLogs datasource (README.md, "Logs").
 # Raw web server logs carry client IPs, and Grafana can't keep anonymous
 # viewers off one datasource within an organization, so the datasource lives
 # in a second organization that anonymous access (mapped to the main one)
-# never reaches. Provisioning can't create an organization, and Grafana won't
-# start if a provisioned datasource names one that doesn't exist, so both are
-# made here through the API, idempotently, on every start.
+# never reaches. The SAML gate keeps it to the NetIDs on its org=2 rules
+# (saml/rules.conf), so it must be number 2. Provisioning can't create an
+# organization, and Grafana won't start if a provisioned datasource names one
+# that doesn't exist, so both are made here through the API, idempotently,
+# on every start.
 LOGS_DS='{"name":"VictoriaLogs","uid":"victorialogs","type":"victoriametrics-logs-datasource",
  "access":"proxy","url":"http://victorialogs:9428","isDefault":true}'
 api() {   # api METHOD PATH [BODY]: prints the response; fails on HTTP errors
@@ -80,6 +60,9 @@ setup_logs_org() {
         echo "gadget: WARNING could not create the Logs organization" >&2
         return
     fi
+    if [ "$org" != 2 ]; then
+        echo "gadget: WARNING the Logs organization is number $org; the gate's org=2 rules (saml/rules.conf) must say org=$org" >&2
+    fi
     # Answers 409 when admin is already a member; that's fine.
     api POST "/orgs/$org/users" "{\"loginOrEmail\":\"$GF_SECURITY_ADMIN_USER\",\"role\":\"Admin\"}" >/dev/null || true
     if api GET /datasources/uid/victorialogs >/dev/null; then
@@ -90,7 +73,6 @@ setup_logs_org() {
        || echo "gadget: WARNING could not set up the VictoriaLogs datasource in the Logs organization" >&2
 }
 if [ -n "${pw:-}" ]; then
-    lock_admin_folder &
     setup_logs_org &
 fi
 unset pw

@@ -6,7 +6,7 @@
 #   tools/screenshot.sh gadget-hosts-overview                   # whole dashboard
 #   tools/screenshot.sh gadget-hosts-overview "GPU util" --from now-6h
 #   tools/screenshot.sh gadget-hosts-overview 16 --var host=gondor
-#   tools/screenshot.sh gadget-users --admin
+#   tools/screenshot.sh gadget-users
 #
 # panel is a panel id or a unique piece of its title. Options:
 #   --from, --to      time range (default: the dashboard's)
@@ -15,7 +15,7 @@
 #                     and as tall as the dashboard otherwise)
 #   --theme light     (default dark)
 #   --tz ZONE         browser time zone (default America/Los_Angeles)
-#   --admin           log in as admin; the Admin folder needs it
+#   --admin           log in as admin
 #   --out FILE        where to write the PNG (default /tmp/gadget-shots/...)
 #
 # Prints the PNG's path and how many times the page shows "No data".
