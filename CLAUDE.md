@@ -10,10 +10,12 @@ needed. `LOGS.md` is the reference for querying the web logs.
 ## The live deployment is on this VM
 
 - The production stack runs from `/root/middle-earth-gadget-monitor` (podman
-  compose project `gadget-monitor`, containers `gadget-monitor-{front,vm,vl,
-  grafana,collector,goaccess,mcp-logs,mcp-metrics,backup,disk-tracker,service-vm}`). The front door
-  (Grafana, log ingestion, reports) is at `127.0.0.1:8080`, behind the VM's
-  reverse proxy at https://gadget.astro.washington.edu/.
+  compose project `gadget-monitor`, containers `gadget-monitor-{router,vm,vl,
+  grafana,collector,goaccess,mcp-logs,mcp-metrics,backup,saml,disk-tracker,service-vm}`). The way in
+  is the SAML gate (UW NetID login) at `127.0.0.1:8080`, behind the VM's
+  reverse proxy at https://gadget.astro.washington.edu/; it passes requests
+  to the router (Grafana, log ingestion, reports). The router is also on
+  `127.0.0.1:8083` without a login, for tools on this VM.
 - Container names and the project name are fixed, so
   `podman compose up -d --build --force-recreate` from **any** checkout of
   this repo (with a copy of `.env`) replaces the live containers. That is how
@@ -55,7 +57,7 @@ There is no test suite. Test against the real thing:
 - **The whole stack:** deploy, then walk "Verifying a deployment" in
   DEPLOY.md (steps 1-8; skip the reboot).
 - **The log pipeline:** `tests/contract_test.sh` posts the fixture and edge
-  cases through the front door and checks what VictoriaLogs stored. It needs
+  cases through the router and checks what VictoriaLogs stored. It needs
   a temporary ingest user (`tools/logs_ingest_user.sh add example`, then
   `remove example` afterwards).
 - `shellcheck` any shell you change; `python3 -m py_compile` any Python.

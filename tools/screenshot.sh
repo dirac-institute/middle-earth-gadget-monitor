@@ -21,7 +21,8 @@
 # Prints the PNG's path and how many times the page shows "No data".
 # Runs headless Chromium in a throwaway container (built from
 # tools/screenshot/ on first use, ~2.5 GB) on the host network, so it reaches
-# Grafana on 127.0.0.1:8080. It only reads from Grafana.
+# Grafana on 127.0.0.1:8083 (router, without the SAML gate). It only reads
+# from Grafana.
 set -euo pipefail
 
 IMAGE=localhost/gadget-monitor-tools/screenshot

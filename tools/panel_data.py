@@ -20,9 +20,9 @@ Grafana writes them (allValue for All, regex-escaped values). Only
 label_values(metric, label) queries are supported, which is all these
 dashboards use.
 
-Stdlib only; talks to Grafana on 127.0.0.1:8080 as the anonymous viewer, or
-with --admin as admin (password read from shire with sudo -u astro-gadget),
-which the Admin folder needs.
+Stdlib only; talks to Grafana on 127.0.0.1:8083 (router, without the SAML
+gate) as the anonymous viewer, or with --admin as admin (password read from
+shire with sudo -u astro-gadget), which the Admin folder needs.
 """
 import argparse, base64, json, math, re, subprocess, sys, urllib.error, urllib.request
 
@@ -147,7 +147,7 @@ def main():
     ap.add_argument("--to", help="end (default: the dashboard's)")
     ap.add_argument("--var", action="append", default=[], metavar="NAME=V1[,V2]", help="set a template variable")
     ap.add_argument("--admin", action="store_true", help="log in as admin (needed for the Admin folder)")
-    ap.add_argument("--url", default="http://127.0.0.1:8080")
+    ap.add_argument("--url", default="http://127.0.0.1:8083")
     ap.add_argument("--max-points", type=int, default=1000, help="like the panel's width in pixels")
     ap.add_argument("--series", type=int, default=20, help="series to list per query before summarizing")
     a = ap.parse_args()

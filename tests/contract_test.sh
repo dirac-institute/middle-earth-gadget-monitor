@@ -4,20 +4,22 @@
 #
 # Test the gadget side of the log pipeline against interface contract v1
 # (README.md, "Logs"): post tests/contract-v1.ndjson and edge cases through
-# the front door, then look at what VictoriaLogs stored.
+# the router, then look at what VictoriaLogs stored.
 #
 #   INGEST_PASSWORD=... tests/contract_test.sh
 #
 # INGEST_PASSWORD is the password of ingest user "example" (add it with
 # tools/logs_ingest_user.sh add example, remove it again afterwards).
-# FRONT (default http://127.0.0.1:8080) is the front door, and QUERY_IN
+# ROUTER (default http://127.0.0.1:8083, router without the SAML gate; with
+# http://127.0.0.1:8080, through the gate, only the Grafana checks fail,
+# since they need a login) is the router, and QUERY_IN
 # (default gadget-monitor-collector) a container on the compose network with
 # python3, from which VictoriaLogs is queried. Prints one line per check and
 # exits non-zero if any failed. The records it sends are source:test or
 # service:example, so they never show up as a real service's traffic.
 set -uo pipefail
 
-FRONT="${FRONT:-http://127.0.0.1:8080}"
+ROUTER="${ROUTER:-http://127.0.0.1:8083}"
 QUERY_IN="${QUERY_IN:-gadget-monitor-collector}"
 PW="${INGEST_PASSWORD:?set INGEST_PASSWORD to the password of ingest user example}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -56,34 +58,34 @@ sed -e "s/@NOW@/$now/g" -e "s|@NOW_CLF@|$(clf "${now%.*}Z")|g" \
     "$HERE/contract-v1.ndjson" > "$TMP/fixture.ndjson"
 head -1 "$TMP/fixture.ndjson" > "$TMP/c11.ndjson"
 
-# --- the front door (C1-C3, C8) ---
-expect 401 "POST without credentials" -X POST --data-binary @"$TMP/c11.ndjson" "$FRONT/insert/jsonline"
-expect 401 "POST with a wrong password" -u example:wrong --data-binary @"$TMP/c11.ndjson" "$FRONT/insert/jsonline"
-expect 405 "GET /insert/jsonline" "$FRONT/insert/jsonline"
+# --- the router (C1-C3, C8) ---
+expect 401 "POST without credentials" -X POST --data-binary @"$TMP/c11.ndjson" "$ROUTER/insert/jsonline"
+expect 401 "POST with a wrong password" -u example:wrong --data-binary @"$TMP/c11.ndjson" "$ROUTER/insert/jsonline"
+expect 405 "GET /insert/jsonline" "$ROUTER/insert/jsonline"
 head -c $((9 * 1024 * 1024)) /dev/zero | tr '\0' 'x' > "$TMP/big"
-got=$(post "$TMP/big" "$FRONT/insert/jsonline")
+got=$(post "$TMP/big" "$ROUTER/insert/jsonline")
 [ "$got" = 413 ] && ok "9 MiB body ($got)" || fail "9 MiB body: want 413, got $got"
 for p in /select/logsql/query /select/vmui/ /insert/elasticsearch/_bulk /insert/loki/api/v1/push /insert/jsonline/x; do
-    expect 404 "GET $p" "$FRONT$p"
+    expect 404 "GET $p" "$ROUTER$p"
 done
-expect 404 "POST /insert/elasticsearch/_bulk" -X POST -u "example:$PW" --data-binary @"$TMP/c11.ndjson" "$FRONT/insert/elasticsearch/_bulk"
-expect 200 "Grafana home page through the front door" "$FRONT/"
-expect 200 "Grafana API through the front door" "$FRONT/api/health"
+expect 404 "POST /insert/elasticsearch/_bulk" -X POST -u "example:$PW" --data-binary @"$TMP/c11.ndjson" "$ROUTER/insert/elasticsearch/_bulk"
+expect 200 "Grafana home page through the router" "$ROUTER/"
+expect 200 "Grafana API through the router" "$ROUTER/api/health"
 code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
     -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
-    -H "Origin: $FRONT" "$FRONT/api/live/ws")
-[ "$code" = 101 ] && ok "Grafana Live WebSocket through the front door ($code)" || fail "Grafana Live WebSocket: got $code"
+    -H "Origin: $ROUTER" "$ROUTER/api/live/ws")
+[ "$code" = 101 ] && ok "Grafana Live WebSocket through the router ($code)" || fail "Grafana Live WebSocket: got $code"
 
 # --- posting records (C3, C4, C9) ---
 before=$(dropped)
-got=$(post "$TMP/fixture.ndjson" "$FRONT/insert/jsonline?_stream_fields=vm&_time_field=nope")
+got=$(post "$TMP/fixture.ndjson" "$ROUTER/insert/jsonline?_stream_fields=vm&_time_field=nope")
 [[ "$got" == 2?? ]] && ok "fixture, with a client query string ($got)" || fail "fixture: got $got $(head -c 200 "$TMP/body")"
 gz_ts=$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)
 sed "s/$now/$gz_ts/" "$TMP/c11.ndjson" | gzip > "$TMP/c11.gz"
-got=$(post "$TMP/c11.gz" -H 'Content-Encoding: gzip' "$FRONT/insert/jsonline")
+got=$(post "$TMP/c11.gz" -H 'Content-Encoding: gzip' "$ROUTER/insert/jsonline")
 [[ "$got" == 2?? ]] && ok "gzip body ($got)" || fail "gzip body: got $got"
 sed "s/$now/$(date -u -d '-400 days' +%FT%TZ)/" "$TMP/c11.ndjson" > "$TMP/old.ndjson"
-got=$(post "$TMP/old.ndjson" "$FRONT/insert/jsonline")
+got=$(post "$TMP/old.ndjson" "$ROUTER/insert/jsonline")
 [[ "$got" == 2?? ]] && ok "record 400 days old accepted at the door ($got)" || fail "old record: got $got"
 sleep 3
 

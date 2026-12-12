@@ -30,7 +30,7 @@ if [ ! -s "$DEV/shire/secrets/grafana-admin-password" ]; then
     (umask 077; echo admin > "$DEV/shire/secrets/grafana-admin-password")
 fi
 [ -e "$DEV/shire/secrets/logs-ingest.htpasswd" ] || (umask 077; : > "$DEV/shire/secrets/logs-ingest.htpasswd")
-for f in logs-reports-password logs-mcp-token; do
+for f in logs-reports-password logs-mcp-token metrics-mcp-token; do
     [ -s "$DEV/shire/secrets/$f" ] ||
         (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$DEV/shire/secrets/$f")
 done
@@ -46,5 +46,6 @@ export GADGET_SSH_KEY="$DEV/ssh-key"
 
 docker compose up -d --build --force-recreate
 echo
-echo "Running at http://localhost:8080/  (admin password: admin)"
+# 8080 is the SAML gate, which needs UW's IdP; the router on 8083 needs no login.
+echo "Running at http://localhost:8083/  (admin password: admin)"
 echo "Stop with: docker compose down"

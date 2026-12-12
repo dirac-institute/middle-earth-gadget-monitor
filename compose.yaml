@@ -4,15 +4,19 @@
 #   podman compose up -d --build
 #
 # All containers run as the service account from service.conf:
-#   front            the front door, published on 127.0.0.1:8080: Grafana,
-#                    log ingestion and the web reports (front/httpd.conf)
+#   saml             the SAML gate, published on 127.0.0.1:8080: UW NetID
+#                    login and per-path rules (saml/rules.conf), in front
+#                    of the router (saml/README.md)
+#   router           routes Grafana, log ingestion and the web reports
+#                    (router/httpd.conf); also on 127.0.0.1:8083, without
+#                    the gate, for tools on this VM
 #   victoriametrics  time-series database (data on local disk)
 #   victorialogs     web server logs from the service VMs (README.md, "Logs")
 #   goaccess         a traffic report per service from those logs, at /reports/
-#   mcp-logs         MCP server for querying those logs (front /mcp, 127.0.0.1:8081)
-#   mcp-metrics      MCP server for querying the metrics (front /mcp-metrics,
+#   mcp-logs         MCP server for querying those logs (router /mcp, 127.0.0.1:8081)
+#   mcp-metrics      MCP server for querying the metrics (router /mcp-metrics,
 #                    127.0.0.1:8082)
-#   grafana          dashboards, reached through front
+#   grafana          dashboards, reached through the router
 #   collector        runs checks on the targets over persistent SSH sessions
 #   backup           hourly/daily backups of local state to /service/shire
 #   disk-tracker     daily scan of who uses the space on shire's big disks
@@ -68,22 +72,25 @@ services:
     labels:
       idac.service: gadget-monitor
 
-  front:
+  router:
     build:
-      context: front
-    image: localhost/gadget-monitor/front:latest
-    container_name: gadget-monitor-front
+      context: router
+    image: localhost/gadget-monitor/router:latest
+    container_name: gadget-monitor-router
     user: "${SVC_UID}:${SVC_GID}"
     # The image's SIGWINCH is a graceful stop, which waits for open Grafana
     # connections and gets killed after 10 s; SIGTERM stops at once, so a
     # restart (tools/logs_ingest_user.sh) is a second or two of 503s.
     stop_signal: SIGTERM
     volumes:
-      # The log credentials, read into /dev/shm at start (front/entrypoint.sh).
-      - "${GADGET_SHIRE_DIR}/secrets:/run/secrets/front:ro"
+      # The log credentials, read into /dev/shm at start (router/entrypoint.sh).
+      - "${GADGET_SHIRE_DIR}/secrets:/run/secrets/router:ro"
       - "${GADGET_LOCAL_DIR}/goaccess/reports:/srv/reports:ro,z"
     ports:
-      - "127.0.0.1:8080:8080"
+      # 8080 (the gate's upstream) isn't published: the site goes through the
+      # gate. 8083 is the same routes for this VM only, without the gate's
+      # login (tools/panel_data.py, screenshots).
+      - "127.0.0.1:8083:8083"
     restart: unless-stopped
     labels:
       idac.service: gadget-monitor
@@ -99,14 +106,14 @@ services:
     environment:
       GADGET_VL_URL: http://victorialogs:9428
     volumes:
-      # state/ (GoAccess databases, cursors) and reports/, which front serves.
+      # state/ (GoAccess databases, cursors) and reports/, which the router serves.
       - "${GADGET_LOCAL_DIR}/goaccess:/srv/goaccess:z"
     restart: unless-stopped
     labels:
       idac.service: gadget-monitor
 
   # Lets AI assistants query the logs (MCP.md, LOGS.md): from outside through
-  # front's /mcp with a token, and from agents on this VM on the loopback
+  # the router's /mcp with a token, and from agents on this VM on the loopback
   # port. Its tools only read; VictoriaLogs' write paths aren't among them.
   mcp-logs:
     image: ghcr.io/victoriametrics/mcp-victorialogs:v1.11.0
@@ -122,7 +129,7 @@ services:
     labels:
       idac.service: gadget-monitor
 
-  # The same for the metrics (MCP.md), on front's /mcp-metrics with a token of
+  # The same for the metrics (MCP.md), on the router's /mcp-metrics with a token of
   # its own, since the logs hold client IPs and the metrics don't. All its
   # tools only read (checked for v1.21.0: no import, delete or admin tool).
   mcp-metrics:
@@ -167,6 +174,26 @@ services:
     volumes:
       - "${GADGET_LOCAL_DIR}/grafana:/var/lib/grafana:z"
       - "${GADGET_SHIRE_DIR}/secrets:/run/secrets/grafana:ro"
+    restart: unless-stopped
+    labels:
+      idac.service: gadget-monitor
+
+  # The way in: logs people in with their UW NetID (SAML) and passes them on
+  # to the router by the rules in saml/rules.conf.
+  saml:
+    build:
+      context: saml
+    image: localhost/gadget-monitor/saml:latest
+    container_name: gadget-monitor-saml
+    user: "${SVC_UID}:${SVC_GID}"
+    environment:
+      SAML_BASE_URL: "https://${SVC_FQDN}"
+      SAML_UPSTREAM: http://router:8080
+    volumes:
+      # The SP key and certificate, read into /dev/shm at start.
+      - "${GADGET_SHIRE_DIR}/secrets:/run/secrets/saml:ro"
+    ports:
+      - "127.0.0.1:8080:8080"
     restart: unless-stopped
     labels:
       idac.service: gadget-monitor
@@ -238,7 +265,7 @@ services:
       - "${GADGET_SSH_KEY}:/run/secrets/ssh-key:ro"
       # The walker server's key (via = "server"), disk-walker-key, read at
       # each connection; the server on shire reads the same file. The whole
-      # directory, as for front: root can't stat a file in it (root_squash).
+      # directory, as for the router: root can't stat a file in it (root_squash).
       - "${GADGET_SHIRE_DIR}/secrets:/run/secrets/gadget:ro"
       # Databases are built and queried here, on shire: a big tree's
       # database doesn't fit on /local.
