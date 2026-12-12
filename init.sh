@@ -185,10 +185,10 @@ else
 fi
 # The people-facing log credentials are plaintext, so whoever can become the
 # service account can read them and pass them on (SECRETS.md): the password
-# of the web reports, and the token of the logs MCP server (hex, as
-# front/entrypoint.sh requires). Also the disk tracker's key for its walker
+# of the web reports, and the tokens of the logs and metrics MCP servers (hex,
+# as front/entrypoint.sh requires). Also the disk tracker's key for its walker
 # server on shire (README.md, "Walker server"), hex too.
-for f in logs-reports-password logs-mcp-token disk-walker-key; do
+for f in logs-reports-password logs-mcp-token metrics-mcp-token disk-walker-key; do
     if as_svc 60 test -s "$SHIRE_DIR/secrets/$f"; then
         echo "  ok   $f present"
     else
